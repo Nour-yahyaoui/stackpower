@@ -13,7 +13,7 @@ cd web
 cargo run
 ```
 
-Open `http://localhost:5173`. Set `WEB_PORT` to change the port. The server binds to `0.0.0.0` so remote preview environments can access it; run it only in a trusted environment. No Node.js, npm, React, JavaScript build process, or external Rust packages are required for this demo. The executable dynamically links the system SQLite library; Windows requires a compatible SQLite library and linker setup. The optional model connector needs Python 3 (standard library only); the optional MySQL feature needs Python 3 and PyMySQL (see below).
+Open `http://localhost:5173`. Set `WEB_PORT` to change the port. The server binds to `0.0.0.0` so remote preview environments can access it; run it only in a trusted environment. No Node.js, npm, React, JavaScript build process, or external Rust packages are required for this demo. The executable dynamically links the system SQLite library; Windows requires a compatible SQLite library and linker setup. The optional model and communications connectors need Python 3 (standard library only); the optional MySQL feature needs Python 3 and PyMySQL (see below).
 
 ```sh
 cargo test
@@ -25,6 +25,7 @@ The pages and HTML forms are rendered in `web/src/views.rs`; `web/src/model.rs` 
 ```text
 Browser ── HTTP / HTML forms ──> Rust web demo
                                  ├─ Rust-rendered HTML + CSS
+                                 ├─ optional local communications adapter → Gmail / WhatsApp Business
                                  ├─ optional model adapter → Groq or Ollama
                                  ├─ local job client → standalone worker → PaddleOCR-VL + Groq/Ollama
                                  ├─ SQLite demo: customers, products, orders
@@ -43,10 +44,10 @@ Separate unfinished prototype: Actix Web ──> SQLite
 - The agent returns deterministic, source-labelled answers for payroll, inventory, COD, customer order payments, supplier invoices, contracts, refund policy and company profile from built-in sample records. For questions explicitly mentioning `database`, `sqlite`, `bdd`, or `base de données`, it can also perform real, predefined read-only SQLite queries (examples below). With an optional model enabled, submitted non-database questions go to Groq or Ollama instead; the model receives only the question, not workspace data. Example links still use the offline demo. It does not search arbitrary uploads or changed memory. File-example tool calls remain simulated; database query details are labelled separately.
 - Workflow drafts are rule-based. Review the suggested steps, remove steps, choose a trigger, save, duplicate, archive, and record simulated dry runs. No workflow tools actually execute. Scheduling and webhooks are not implemented; email drafts require a retained human approval step.
 - MySQL / XAMPP is an optional, local-only schema-discovery step, separate from the agent. It inspects only allowlisted table metadata and never reads company rows; see below.
-- Gmail connection is simulated. Email composition displays a preview only: no Google account is accessed, no Gmail draft is created, and no email is sent.
+- Personal WhatsApp can open a prefilled message for you to send manually. Optional local-only Gmail OAuth reads recent inbox messages and can send after separate approval; optional WhatsApp Business sends are also approval-gated. Both API sending modes are disabled by default. See below.
 - Ten fictional XLSX files and three Markdown documents are included in [`data/demo/esp4328/`](data/demo/esp4328/README.md). The demo uses the corresponding example records compiled into Rust; it does not parse the XLSX files at startup.
 
-Demo state is stored **unencrypted on the server** in `data/stackpower-web.state` by default, not in the browser. Set `STACKPOWER_DATA` to change the state-file path; relative paths are resolved from the process working directory. Settings can reset this state but does not reset the SQLite database. The state is shared by visitors to the running server; it is not multi-tenant. Existing data from the previous React browser-local demo is not automatically migrated.
+Demo state is stored **unencrypted on the server** in `data/stackpower-web.state` by default, not in the browser. Set `STACKPOWER_DATA` to change the state-file path; relative paths are resolved from the process working directory. Settings can reset this state but does not reset the SQLite database, worker data or Gmail credentials. The state is shared by visitors to the running server; it is not multi-tenant. Existing data from the previous React browser-local demo is not automatically migrated.
 
 ## Model provider: Groq now, Ollama later
 
@@ -75,9 +76,51 @@ cargo run
 
 `OLLAMA_BASE_URL` is the base URL, not `/api/chat`; the default is `http://127.0.0.1:11434`. Configure Ollama itself to listen on an appropriate network interface if it is on another machine. The hosted preview's loopback is **not your computer**; use a network route reachable from the StackPower server, or run both locally. Plain HTTP on a LAN is unencrypted, and Ollama typically has no authentication by default: use a trusted network and a secured HTTPS gateway where appropriate; do not expose Ollama publicly. To return to offline mode, set `STACKPOWER_MODEL_PROVIDER=offline` or unset it and restart. An unknown provider, missing Groq key or missing Ollama model stops startup rather than silently changing providers.
 
-Only submitting the Agent Chat form sends a non-database question to the configured service. The question and a short system instruction are transmitted, but **no memory, files, SQLite or MySQL data are attached**. Models cannot search company data and can hallucinate; their responses are explicitly labelled and have no claimed sources. Questions with SQLite keywords continue to use fixed local queries; example suggestion links are offline. Requests time out on network operations, are non-streaming and limited in size; an error is shown rather than falling back to a misleading demo answer. Responses are HTML-escaped. No API key is displayed in the app; provider error bodies are not shown. No live Groq or Ollama account/server was available for testing; protocol behavior is tested with local mocks. Run `cargo test` for adapter tests and, after `cargo build --release`, run `STACKPOWER_WEB_BINARY="$PWD/target/release/stackpower-web" python3 -m unittest discover -s tests` from `web` for the end-to-end routing test (plus the existing MySQL tests).
+Submitting an ordinary non-database question to Agent Chat sends it to the configured service. Recognized Gmail inbox and email-compose requests are handled locally instead. The question and a short system instruction are transmitted, but **no memory, files, SQLite or MySQL data are attached**. Models cannot search company data and can hallucinate; their responses are explicitly labelled and have no claimed sources. Questions with SQLite keywords continue to use fixed local queries; example suggestion links are offline. Requests time out on network operations, are non-streaming and limited in size; an error is shown rather than falling back to a misleading demo answer. Responses are HTML-escaped. No API key is displayed in the app; provider error bodies are not shown. No live Groq or Ollama account/server was available for testing; protocol behavior is tested with local mocks. Run `cargo test` for adapter tests and, after `cargo build --release`, run `STACKPOWER_WEB_BINARY="$PWD/target/release/stackpower-web" python3 -m unittest discover -s tests` from `web` for the end-to-end routing test (plus the existing MySQL tests).
 
 **Privacy and security:** Groq receives your prompt on its servers, subject to its policies; Ollama receives it on the configured server. Do not enter confidential information. This unauthenticated demo is not safe to expose to untrusted users: visitors can trigger paid model calls. Run it locally with `WEB_BIND=127.0.0.1` in a trusted environment; there is no production authentication, CSRF protection, rate limiting or secrets manager.
+
+## Gmail and WhatsApp integrations
+
+### Try personal WhatsApp now
+
+Open **Integrations → WhatsApp**, enter the recipient’s number as 8–15 digits including country code (no `+`, spaces or punctuation), and enter a message. Choose **Preview WhatsApp link**, review it, then open WhatsApp and decide whether to send. StackPower **does not send the message** or read the personal WhatsApp inbox. No Meta account, API token or local communications mode is required for this manual option. The number and prefilled message become part of the `wa.me` link and may appear in your browser history and be processed by WhatsApp; do not include confidential information.
+
+### Gmail OAuth and Agent Chat
+
+This is a local-only, opt-in integration separate from the Gmail connector in the Arena conversation. It uses a Google **Desktop app OAuth client** with PKCE, a one-time state and the `gmail.readonly` and `gmail.send` scopes. These permissions allow reading mail and sending as that account; grant them only to software you trust. Google may require consent-screen verification for sensitive/restricted Gmail scopes, and testing-mode refresh tokens may expire. See [Google's desktop OAuth documentation](https://developers.google.com/identity/protocols/oauth2/native-app) and [Gmail API scopes](https://developers.google.com/workspace/gmail/api/auth/scopes).
+
+1. In Google Cloud, create/select a project, enable the Gmail API, configure its OAuth consent screen and add your own account as a test user if required. Create an **OAuth client ID of type Desktop app**. Keep the client secret private; do not paste it in chat or commit it.
+2. Run StackPower on **your own computer**, not the hosted preview. Install Python 3 and Rust. Set a random local access token (at least 24 characters) and the Google client credentials in the terminal that runs the app. Example from `web` on Linux/macOS:
+
+   ```sh
+   export WEB_BIND=127.0.0.1
+   export STACKPOWER_COMMUNICATIONS_ENABLED=1
+   # Generate a token with: python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+   # Paste that token privately when prompted; you will need it in the local UI.
+   read -rs STACKPOWER_COMMUNICATIONS_TOKEN; export STACKPOWER_COMMUNICATIONS_TOKEN
+   export GMAIL_CLIENT_ID='your-desktop-client-id'
+   read -rs GMAIL_CLIENT_SECRET; export GMAIL_CLIENT_SECRET
+   # Optional: enable real sends only if you want them. Otherwise inbox is read-only.
+   export STACKPOWER_ALLOW_EMAIL_SEND=1
+   cargo run
+   ```
+
+   In PowerShell set `$env:WEB_BIND = '127.0.0.1'`, `$env:STACKPOWER_COMMUNICATIONS_ENABLED = '1'`, `$env:GMAIL_CLIENT_ID` and optionally `$env:STACKPOWER_ALLOW_EMAIL_SEND = '1'`. Use `Read-Host -AsSecureString` and `[System.Net.NetworkCredential]::new('', $value).Password` to set `$env:GMAIL_CLIENT_SECRET` and `$env:STACKPOWER_COMMUNICATIONS_TOKEN` without displaying them. Set `STACKPOWER_COMMUNICATIONS_PYTHON` to a Python executable path if `python3` is not available. The app does not automatically load `.env` files.
+3. Open `http://127.0.0.1:5173/integrations`, enter your local access token and select **Connect Google account**, then **Continue to Google**. Complete consent in the browser. The callback is `http://127.0.0.1:5173/gmail/callback` (uses `WEB_PORT` if changed). Then use **Read latest inbox** or open Agent Chat, enter the local token and ask `read my inbox`.
+4. To send, explicitly enable `STACKPOWER_ALLOW_EMAIL_SEND=1` and restart. In Agent Chat try `send email to person@example.com subject: Hello message: How are you?`, or use **Compose email** in Integrations. Review/edit the recipient, subject and body, then separately enter your local token and approve the exact message. No email is sent at the compose or preview step. The approval expires after five minutes, is held in server memory and is consumed once. If a send times out or its result is uncertain, **check Gmail Sent before retrying**.
+
+Inbox access displays up to five recent inbox messages and at most 4,000 characters of inline plain text per message, falling back to Gmail's snippet. It does not fetch attachments separately, send inbox content to the LLM, mark messages read, search the full mailbox, or summarize it. The Agent uses narrow keyword matching for inbox and compose requests, not general autonomous Gmail tools; other Agent questions can still be sent to the configured LLM, so do not put sensitive information in them. A compose request without the explicit `to … subject: … message: …` format opens an empty form for you to fill. Workflow runs remain simulated and cannot use either integration yet.
+
+### WhatsApp Business Cloud API (optional)
+
+For a future business number, set up Meta's [WhatsApp Cloud API](https://developers.facebook.com/documentation/business-messaging/whatsapp/get-started) and obtain a phone-number ID and access token. In the same local-only communications mode, set `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, and `STACKPOWER_ALLOW_WHATSAPP_SEND=1` in the server environment before starting. `WHATSAPP_GRAPH_VERSION` defaults to `v23.0`; check Meta's current supported versions. Prepare a message under **Integrations → WhatsApp Business**, then separately approve it with the local token. This implementation sends **free-form text only**: obtain recipient opt-in and use it only within the 24-hour customer-service window. Approved templates, inbound webhooks, delivery/read status, media and personal-account API access are not implemented. An accepted API request does not guarantee delivery.
+
+### Security and limitations
+
+With `STACKPOWER_COMMUNICATIONS_ENABLED=1`, the app refuses to start unless `WEB_BIND=127.0.0.1` and `STACKPOWER_COMMUNICATIONS_TOKEN` contains 24–1024 characters. It checks the local Host and POST Origin, disables framing, and requires the token for OAuth start, inbox, disconnect, preview and approval. This is still a **single-user demo**, not production authentication, multi-user isolation or a hardened secrets system. The hosted preview cannot use this local-only mode. Other processes or users with access to this machine may be able to read credentials and data; do not use real confidential business data.
+
+The Google refresh token is stored unencrypted in `data/communications/gmail.json` by default (directory ignored by Git; mode 0600 on Unix). Pending OAuth state is stored in the same directory. Set `STACKPOWER_GMAIL_DIR` to change the directory; a custom location is not automatically Git-ignored. **Disconnect locally** removes the local token and pending state but does not revoke Google's grant; revoke access in your Google account separately. Workspace reset does not remove these files. Provider credentials never go into browser forms or Git, and provider response bodies are not shown on errors. Local access tokens go into local forms and should never be shared. Real provider access has not been tested here: tests use mocks and no real emails or WhatsApp messages were sent.
 
 ## Standalone document-processing worker
 
@@ -245,4 +288,4 @@ Example prototype workflow JSON:
 
 ## Limitations and security
 
-The web server has no authentication, CSRF protection, tenant isolation, encryption, or production-grade HTTP hardening. The demonstration state is shared and persisted as plain text. It must not be exposed to untrusted users. No arbitrary code, user-generated SQL, LLM-generated SQL, or real email is executed by the demo. Further work is needed to integrate the Actix backend, support durable SQLite-backed workflows and file indexing, test live document/model integrations, build file search, connect Gmail OAuth, implement execution and approvals, and provide production security, scheduling and audit logging. Potential future integrations include PostgreSQL/pgvector, Odoo, WooCommerce, WhatsApp Business, and additional local or hosted models.
+The web server has no authentication, CSRF protection, tenant isolation, encryption, or production-grade HTTP hardening. The demonstration state is shared and persisted as plain text. It must not be exposed to untrusted users. No arbitrary code, user-generated SQL or LLM-generated SQL is executed by the demo. Real email and WhatsApp Business sends are disabled by default and require local opt-in and separate approval. Further work is needed to integrate the Actix backend, support durable SQLite-backed workflows and file indexing, test live document/model integrations, build file search, implement workflow execution and approvals, and provide production security, scheduling and audit logging. Potential future integrations include PostgreSQL/pgvector, Odoo, WooCommerce, WhatsApp Business, and additional local or hosted models.

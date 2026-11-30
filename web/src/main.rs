@@ -1,3 +1,4 @@
+mod communications;
 mod database;
 mod demo;
 mod model;
