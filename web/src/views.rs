@@ -4,6 +4,7 @@ use crate::{
     model::{self, Memory, State, Workflow, DOCS},
     model_api::ModelClient,
     mysql::Metadata,
+    worker::Job,
 };
 use std::fmt::Write;
 
@@ -70,6 +71,7 @@ pub fn layout(title: &str, subtitle: &str, current: &str, body: &str) -> String 
                 ("/", "Dashboard", "dashboard"),
                 ("/memory", "Memory Center", "memory"),
                 ("/data", "Data Center", "data"),
+                ("/processing", "Processing", "workflow"),
                 ("/database", "Demo Database", "data"),
                 ("/agent", "Agent Chat", "agent")
             ],
@@ -315,7 +317,7 @@ pub fn memory_form(m: Option<&Memory>) -> String {
     )
 }
 pub fn data_list(state: &State, q: &str) -> String {
-    let body=format!("<form class='toolbar'><div class='search-box'><input name='q' placeholder='Search your data sources...' value='{}'></div><button class='button secondary'>Search</button><a class='button primary' href='/data/add'>＋ Add source</a></form><a class='upload-zone' href='/data/add'><div class='upload-icon'>↑</div><div><strong>Add a text, Markdown or CSV source</strong><p>Upload or paste demo content to store it locally on the server. XLSX and PDF uploads are not yet supported.</p></div>↗</a><div class='section-title'><div><h2>Your data sources</h2><p>Click a source to explore its contents.</p></div></div><section class='panel'>{}</section>",esc(q),table(state,q,usize::MAX));
+    let body=format!("<form class='toolbar'><div class='search-box'><input name='q' placeholder='Search your data sources...' value='{}'></div><button class='button secondary'>Search</button><a class='button primary' href='/data/add'>＋ Add source</a></form><div class='db-actions'><a class='button secondary' href='/processing'>✦ Open document processing →</a></div><a class='upload-zone' href='/data/add'><div class='upload-icon'>↑</div><div><strong>Add a text, Markdown or CSV source</strong><p>Upload or paste demo content to store it locally on the server. XLSX and PDF uploads are not yet supported.</p></div>↗</a><div class='section-title'><div><h2>Your data sources</h2><p>Click a source to explore its contents.</p></div></div><section class='panel'>{}</section>",esc(q),table(state,q,usize::MAX));
     layout(
         "Data Center",
         "All your company knowledge, organized in one place.",
@@ -417,6 +419,139 @@ pub fn database(db: &Database) -> Result<String, String> {
         "/database",
         &body,
     ))
+}
+
+/// The dashboard only renders a worker snapshot; processing is never done here.
+pub fn processing(result: Result<Vec<Job>, &'static str>) -> String {
+    let (online, jobs) = match result {
+        Ok(jobs) => (true, jobs),
+        Err(e) => {
+            let body = format!("<div class='worker-hero'><div><span class='worker-kicker'>✦ INDEPENDENT DOCUMENT WORKER</span><h2>Make room for the work that matters.</h2><p>Read, classify and track documents in the background. Your agent stays ready while the worker runs separately.</p></div><div class='worker-orb'>◇</div></div><div class='notice worker-alert'><span><strong>Worker offline or not configured.</strong> {} See the README to start it. Agent Chat works independently.</span></div>", esc(e));
+            return layout(
+                "Processing",
+                "Your background document operations, all in one place.",
+                "/processing",
+                &body,
+            );
+        }
+    };
+    let running = jobs
+        .iter()
+        .filter(|j| {
+            matches!(
+                j.status.as_str(),
+                "queued" | "running" | "pausing" | "stopping"
+            )
+        })
+        .count();
+    let completed = jobs.iter().filter(|j| j.status == "completed").count();
+    let mut cards = String::new();
+    for j in &jobs {
+        let percent = if j.total == 0 {
+            0
+        } else {
+            (j.done.saturating_mul(100) / j.total).min(100)
+        };
+        let tone = match j.status.as_str() {
+            "completed" => "green",
+            "failed" | "stopped" => "amber",
+            "running" => "purple",
+            _ => "gray",
+        };
+        let actions: &[(&str, &str)] = match j.status.as_str() {
+            "queued" | "running" => &[("pause", "Ⅱ Pause"), ("stop", "■ Stop")],
+            "pausing" => &[("stop", "■ Stop")],
+            "paused" => &[
+                ("resume", "▶ Resume"),
+                ("stop", "■ Stop"),
+                ("delete", "× Delete"),
+            ],
+            "stopped" | "failed" => &[("resume", "▶ Resume"), ("delete", "× Delete")],
+            "completed" => &[("delete", "× Delete")],
+            _ => &[],
+        };
+        let buttons = actions.iter().map(|(action, label)|format!("<form method='post' action='/processing/control'><input type='hidden' name='id' value='{}'><input type='hidden' name='action' value='{action}'><button class='button secondary' {}>{label}</button></form>",j.id,if *action=="delete"{"onclick=\"return confirm('Delete this job and its stored document?')\""}else{""})).collect::<String>();
+        let logs = j
+            .logs
+            .iter()
+            .map(|(time, msg)| {
+                format!(
+                    "<div class='worker-log'><time>{}</time><span>{}</span></div>",
+                    esc(time),
+                    esc(msg)
+                )
+            })
+            .collect::<String>();
+        let result = if j.category.is_empty() {
+            String::new()
+        } else {
+            format!("<div class='worker-result'><span>SUGGESTED CATEGORY</span><strong>{}</strong><p>{}</p><small>AI suggestion · verify before use</small></div>",esc(&j.category),esc(&j.summary))
+        };
+        let preview = if j.preview.is_empty() {
+            String::new()
+        } else {
+            format!("<details class='worker-detail' data-detail='preview-{}'><summary>View extracted content preview</summary><pre>{}</pre><small>Preview limited to the first four units / 12,000 characters.</small><br><a class='text-link' href='/processing/result?id={}&amp;unit=0'>View extracted units →</a></details>",j.id,esc(&j.preview),j.id)
+        };
+        let _=write!(cards,"<article class='panel worker-job'><div class='worker-job-head'><div class='worker-file-icon'>▤</div><div class='worker-job-title'><h3>{}</h3><p>DOCUMENT MISSION · JOB #{:03}</p></div>{}</div><div class='worker-progress-line'><strong>{}</strong><span>{} / {} steps · {}%</span></div><div class='worker-track' role='progressbar' aria-label='Job progress' aria-valuemin='0' aria-valuemax='100' aria-valuenow='{}'><span style='width:{}%'></span></div><div class='worker-actions'>{}</div>{}<details class='worker-detail' data-detail='logs-{}'><summary>Operation log <span>{} recent events</span></summary><div class='worker-logs'>{}</div><a class='text-link' href='/processing/logs?id={}'>View operation history →</a></details>{}</article>",esc(&j.name),j.id,badge(&j.status,tone),if j.status=="running"{"Processing document"}else{"Job progress"},j.done,j.total,percent,percent,percent,buttons,result,j.id,j.logs.len(),logs,j.id,preview);
+    }
+    if cards.is_empty() {
+        cards = "<div class='panel worker-empty'><span>◇</span><h3>No jobs yet</h3><p>Choose a fictional document above to start your first background mission.</p></div>".into();
+    }
+    let status = if online {
+        "Worker connected"
+    } else {
+        "Worker unavailable"
+    };
+    let body = format!(
+        r#"<div class='worker-hero'><div><span class='worker-kicker'>✦ INDEPENDENT DOCUMENT WORKER</span><h2>Make room for the work that matters.</h2><p>Read, classify and track documents in the background. Your agent stays ready while the worker runs separately.</p></div><div class='worker-orb'>◇</div></div><div class='worker-stats' id='worker-stats'><div class='panel'><span>WORKER STATUS</span><strong><i></i> {status}</strong><small>Separate local process · models require setup</small></div><div class='panel'><span>IN PROGRESS</span><strong>{running:02}</strong><small>Queued or active jobs</small></div><div class='panel'><span>COMPLETED</span><strong>{completed:02}</strong><small>Ready for review</small></div></div><div class='worker-layout'><section><div class='worker-section-head'><div><h2>Processing activity</h2><p>Live progress and operation history.</p></div><span class='worker-live' id='worker-live'><i></i> LIVE · updates every 4s</span></div><div id='worker-job-list'>{cards}</div></section><aside><section class='panel worker-upload'><span class='mini-icon purple'>✦</span><h2>Start a new mission</h2><p>Choose a file and let the worker take it from here.</p><form action='/processing/upload' method='post' enctype='multipart/form-data'><label class='worker-file-label'>DOCUMENT FILE<input type='file' name='file' accept='.pdf,.png,.jpg,.jpeg,.xlsx,.csv,.txt,.md' required></label><small>PDF, image, XLSX, CSV, TXT or MD · up to 10 MiB</small><button class='button primary'>✦ Queue document</button></form></section><section class='panel worker-notes'><h3>How it works</h3><p><b>01</b> Read each page, sheet or text section.</p><p><b>02</b> Classify with the worker's configured model.</p><p><b>03</b> Review results and operation logs.</p><hr><small>Progress counts units plus classification. Pause and stop take effect after the current step. Classification sends an excerpt to the worker’s configured model (Groq is external). Files and results are stored unencrypted. Demo data only.</small><br><a href='/agent' class='text-link'>Continue to Agent Chat →</a></section></aside></div><script>
+setInterval(async()=>{{try{{const r=await fetch('/processing',{{cache:'no-store'}});if(!r.ok)return;const doc=new DOMParser().parseFromString(await r.text(),'text/html');const next=doc.querySelector('#worker-job-list'), current=document.querySelector('#worker-job-list');if(!current)return;if(!next){{document.querySelector('#worker-live').textContent='WORKER OFFLINE · retrying';return}}document.querySelector('#worker-live').innerHTML='<i></i> LIVE · updates every 4s';const stats=doc.querySelector('#worker-stats');if(stats)document.querySelector('#worker-stats').replaceWith(stats);const opened=new Set(Array.from(current.querySelectorAll('details[open]')).map(x=>x.dataset.detail));next.querySelectorAll('details').forEach(x=>{{if(opened.has(x.dataset.detail))x.open=true}});current.replaceWith(next);}}catch(e){{document.querySelector('#worker-live').textContent='CONNECTION LOST · retrying'}}}},4000);
+</script>"#
+    );
+    layout(
+        "Processing",
+        "Your background document operations, all in one place.",
+        "/processing",
+        &body,
+    )
+}
+
+pub fn processing_logs(name: &str, logs: &[(String, String)]) -> String {
+    let items = logs
+        .iter()
+        .map(|(time, msg)| {
+            format!(
+                "<div class='worker-log'><time>{}</time><span>{}</span></div>",
+                esc(time),
+                esc(msg)
+            )
+        })
+        .collect::<String>();
+    let body = format!("<section class='panel form-panel'><a class='text-link' href='/processing'>← Processing</a><h2>Operation history · {}</h2><p>Latest 500 events, newest first. Document content is not included in logs.</p><div class='worker-logs'>{}</div></section>",esc(name),items);
+    layout(
+        "Operation history",
+        "A detailed view of this document mission.",
+        "/processing",
+        &body,
+    )
+}
+pub fn processing_unit(id: u64, index: u32, label: &str, text: &str, has_next: bool) -> String {
+    let previous = if index > 0 {
+        format!("<a class='button secondary' href='/processing/result?id={id}&amp;unit={}'>← Previous unit</a>", index - 1)
+    } else {
+        String::new()
+    };
+    let next = if has_next {
+        format!("<a class='button secondary' href='/processing/result?id={id}&amp;unit={}'>Next unit →</a>", index + 1)
+    } else {
+        String::new()
+    };
+    let body = format!("<section class='panel form-panel'><a class='text-link' href='/processing'>← Processing</a><h2>{}</h2><p>Extracted content · unit {}. AI reading can contain errors.</p><pre class='worker-output'>{}</pre><div class='form-actions'>{}{next}</div></section>", esc(label), index + 1, esc(text), previous);
+    layout(
+        "Extracted content",
+        "Inspect one checkpointed document unit at a time.",
+        "/processing",
+        &body,
+    )
 }
 
 pub fn agent(question: &str, db: &Database, client: &ModelClient, submitted: bool) -> String {

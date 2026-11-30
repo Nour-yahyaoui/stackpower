@@ -17,3 +17,5 @@ data/uploads/*
 .cache/
 .venv/
 __pycache__/
+
+/data/worker/

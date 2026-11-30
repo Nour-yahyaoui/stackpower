@@ -2,7 +2,7 @@ use crate::{
     database::Database,
     model::{self, Memory, State, Upload, Workflow},
     model_api::ModelClient,
-    mysql, views,
+    mysql, views, worker,
 };
 use std::{
     collections::HashMap,
@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 const MAX_REQUEST: usize = 256 * 1024;
+const MAX_WORKER_REQUEST: usize = 10 * 1024 * 1024 + 16 * 1024;
 const STYLE: &str = include_str!("../static/style.css");
 type Params = HashMap<String, Vec<String>>;
 fn decode(s: &str) -> String {
@@ -120,6 +121,72 @@ fn parse_multipart(body: &[u8], boundary: &str) -> Result<Params, &'static str> 
         return Err("Choose a file to upload.");
     }
     Ok(params)
+}
+
+// This endpoint accepts one binary file part, preserving bytes exactly.
+fn parse_worker_upload<'a>(
+    body: &'a [u8],
+    boundary: &str,
+) -> Result<(String, &'a [u8]), &'static str> {
+    if boundary.is_empty()
+        || boundary.len() > 70
+        || !boundary
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"'()+_,-./:=?".contains(&b))
+    {
+        return Err("Invalid upload boundary.");
+    }
+    let prefix = format!("--{boundary}\r\n");
+    let suffix = format!("\r\n--{boundary}--\r\n");
+    let part = body
+        .strip_prefix(prefix.as_bytes())
+        .and_then(|b| b.strip_suffix(suffix.as_bytes()))
+        .ok_or("Expected one file in a valid multipart upload.")?;
+    let extra_boundary = format!("\r\n--{boundary}\r\n");
+    if part
+        .windows(extra_boundary.len())
+        .any(|w| w == extra_boundary.as_bytes())
+    {
+        return Err("Only one file is permitted per upload.");
+    }
+    let end = part
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("Invalid upload headers.")?;
+    if end > 8192 {
+        return Err("Upload headers too large.");
+    }
+    let headers = std::str::from_utf8(&part[..end]).map_err(|_| "Invalid upload headers.")?;
+    let disposition = headers
+        .lines()
+        .find(|line| {
+            line.to_ascii_lowercase()
+                .starts_with("content-disposition:")
+        })
+        .ok_or("Missing upload disposition.")?;
+    let mut name = None;
+    let mut field = None;
+    for item in disposition.split(';').skip(1).map(str::trim) {
+        if let Some(v) = item
+            .strip_prefix("name=\"")
+            .and_then(|v| v.strip_suffix('\"'))
+        {
+            field = Some(v);
+        }
+        if let Some(v) = item
+            .strip_prefix("filename=\"")
+            .and_then(|v| v.strip_suffix('\"'))
+        {
+            name = Some(v);
+        }
+    }
+    if field != Some("file") {
+        return Err("Choose a file to upload.");
+    }
+    let name = name
+        .filter(|n| !n.is_empty())
+        .ok_or("Choose a file to upload.")?;
+    Ok((name.to_owned(), &part[end + 4..]))
 }
 
 fn number(p: &Params) -> u64 {
@@ -457,7 +524,7 @@ fn handle(
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
-                content_len = v.trim().parse().unwrap_or(MAX_REQUEST + 1)
+                content_len = v.trim().parse().unwrap_or(usize::MAX)
             }
             if k.eq_ignore_ascii_case("content-type") {
                 content_type = v.trim().to_owned()
@@ -470,7 +537,16 @@ fn handle(
             }
         }
     }
-    if header_end + content_len > MAX_REQUEST {
+    let (route, query) = target.split_once('?').unwrap_or((&target, ""));
+    let max_request = if route == "/processing/upload" && method == "POST" {
+        MAX_WORKER_REQUEST
+    } else {
+        MAX_REQUEST
+    };
+    if content_len
+        .checked_add(header_end)
+        .map_or(true, |n| n > max_request)
+    {
         return write_response(
             &mut stream,
             fail("413 Payload Too Large", "Request too large."),
@@ -492,7 +568,6 @@ fn handle(
             ),
         );
     }
-    let (route, query) = target.split_once('?').unwrap_or((&target, ""));
     if route == "/mysql/test" && method == "POST" {
         if !mysql::enabled() {
             return write_response(&mut stream, fail("403 Forbidden", "MySQL is disabled."));
@@ -517,6 +592,83 @@ fn handle(
         }
         let response = html(views::mysql_result(mysql::probe()));
         return write_response(&mut stream, response);
+    }
+    // Worker requests use a separate process and never hold the workspace lock.
+    if route == "/processing" && method == "GET" {
+        return write_response(&mut stream, html(views::processing(worker::snapshot())));
+    }
+    if route == "/processing/logs" && method == "GET" {
+        let id = number(&parse_params(query));
+        return write_response(
+            &mut stream,
+            match worker::logs(id) {
+                Ok((name, logs)) => html(views::processing_logs(&name, &logs)),
+                Err(error) => fail("503 Service Unavailable", error),
+            },
+        );
+    }
+    if route == "/processing/result" && method == "GET" {
+        let params = parse_params(query);
+        let id = number(&params);
+        let index = param(&params, "unit").parse::<u32>().unwrap_or(0);
+        return write_response(
+            &mut stream,
+            match worker::unit(id, index) {
+                Ok((label, text, has_next)) => {
+                    html(views::processing_unit(id, index, &label, &text, has_next))
+                }
+                Err(error) => fail("404 Not Found", error),
+            },
+        );
+    }
+    if route == "/processing/upload" && method == "POST" {
+        let boundary = content_type
+            .split(';')
+            .skip(1)
+            .map(str::trim)
+            .find_map(|x| x.strip_prefix("boundary="))
+            .unwrap_or("")
+            .trim_matches('"');
+        if !content_type
+            .to_ascii_lowercase()
+            .starts_with("multipart/form-data;")
+        {
+            return write_response(
+                &mut stream,
+                fail("400 Bad Request", "Expected a file upload."),
+            );
+        }
+        let result = parse_worker_upload(&data[header_end..header_end + content_len], boundary)
+            .and_then(|(name, file)| worker::enqueue(&name, file));
+        return write_response(
+            &mut stream,
+            match result {
+                Ok(()) => redirect("/processing"),
+                Err(e) => fail("400 Bad Request", e),
+            },
+        );
+    }
+    if route == "/processing/control" && method == "POST" {
+        if !content_type
+            .to_ascii_lowercase()
+            .starts_with("application/x-www-form-urlencoded")
+        {
+            return write_response(
+                &mut stream,
+                fail("400 Bad Request", "Expected a form submission."),
+            );
+        }
+        let form = parse_params(&String::from_utf8_lossy(
+            &data[header_end..header_end + content_len],
+        ));
+        let result = worker::control(number(&form), param(&form, "action"));
+        return write_response(
+            &mut stream,
+            match result {
+                Ok(()) => redirect("/processing"),
+                Err(e) => fail("400 Bad Request", e),
+            },
+        );
     }
     // Agent requests may take time over the network; never hold the workspace lock.
     if route == "/agent" && method == "POST" {
@@ -690,6 +842,15 @@ mod tests {
         assert_eq!(param(&form, "name"), "demo.txt");
         assert_eq!(param(&form, "content"), "Hello");
         assert!(parse_multipart(b"\xff", "BOUND").is_err());
+    }
+    #[test]
+    fn binary_worker_upload_is_byte_preserving_and_single_part() {
+        let body = b"--BOUND\r\nContent-Disposition: form-data; name=\"file\"; filename=\"scan.png\"\r\nContent-Type: image/png\r\n\r\n\x89PNG\x00\xff\r\n--BOUND--\r\n";
+        let (name, bytes) = parse_worker_upload(body, "BOUND").unwrap();
+        assert_eq!(name, "scan.png");
+        assert_eq!(bytes, b"\x89PNG\x00\xff");
+        assert!(parse_worker_upload(body, "bad\r\n").is_err());
+        assert!(parse_worker_upload(&body[..body.len() - 4], "BOUND").is_err());
     }
     #[test]
     fn mysql_mode_restricts_host_and_origin() {
