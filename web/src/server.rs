@@ -1,4 +1,5 @@
 use crate::{
+    communications::{self, Approvals, Pending},
     database::Database,
     model::{self, Memory, State, Upload, Workflow},
     model_api::ModelClient,
@@ -252,7 +253,9 @@ fn get(path: &str, p: &Params, s: &State, db: &Database, client: &ModelClient) -
             Some(w) => html(views::workflow_run(w)),
             None => fail("404 Not Found", "Workflow not found."),
         },
-        "/integrations" => html(views::integrations(s)),
+        "/integrations" => html(views::integrations(s, param(p, "gmail") == "connected")),
+        "/gmail/compose" => html(views::email_compose(None)),
+        "/whatsapp/business" => html(views::business_compose()),
         "/mysql" => html(views::mysql_setup(
             mysql::enabled(),
             mysql::access_configured(),
@@ -447,33 +450,6 @@ fn update(path: &str, p: &Params, s: &mut State) -> Result<Response, &'static st
             s.event("Workflow dry run recorded", &name);
             Ok(redirect("/workflows"))
         }
-        "/integrations/toggle" => {
-            s.connected = !s.connected;
-            s.event(
-                if s.connected {
-                    "Simulated Gmail connection enabled"
-                } else {
-                    "Simulated Gmail connection disabled"
-                },
-                "Demo mode only",
-            );
-            Ok(redirect("/integrations"))
-        }
-        "/integrations/draft" => {
-            let to = param(p, "to").trim();
-            let subject = param(p, "subject").trim();
-            let body = param(p, "body").trim();
-            if to.is_empty()
-                || subject.is_empty()
-                || body.is_empty()
-                || subject.len() > 200
-                || body.len() > 10000
-            {
-                return Err("Recipient, subject and message are required.");
-            };
-            s.event("Email draft previewed", subject);
-            Ok(html(views::draft_review(to, subject, body)))
-        }
         "/settings/reset" => {
             *s = State::default();
             Ok(redirect("/"))
@@ -487,6 +463,7 @@ fn handle(
     path: Arc<PathBuf>,
     database: Arc<Database>,
     client: Arc<ModelClient>,
+    approvals: Arc<Approvals>,
     port: u16,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -559,14 +536,120 @@ fn handle(
         }
         data.extend_from_slice(&buffer[..n]);
     }
-    if mysql::enabled() && !local_request_allowed(&request_host, origin.as_deref(), &method, port) {
+    if (mysql::enabled() || communications::enabled())
+        && !local_request_allowed(&request_host, origin.as_deref(), &method, port)
+    {
         return write_response(
             &mut stream,
             fail(
                 "403 Forbidden",
-                "MySQL mode only permits requests from the local browser origin.",
+                "Local integration mode only permits requests from the local browser origin.",
             ),
         );
+    }
+    if route == "/gmail/callback" && method == "GET" {
+        if !communications::enabled() {
+            return write_response(
+                &mut stream,
+                fail("403 Forbidden", "Communications are disabled."),
+            );
+        }
+        let params = parse_params(query);
+        let outcome =
+            communications::callback(port, param(&params, "state"), param(&params, "code"));
+        return write_response(
+            &mut stream,
+            match outcome {
+                Ok(()) => redirect("/integrations?gmail=connected"),
+                Err(error) => fail("400 Bad Request", error),
+            },
+        );
+    }
+    if route == "/whatsapp/personal" && method == "POST" {
+        if !content_type
+            .to_ascii_lowercase()
+            .starts_with("application/x-www-form-urlencoded")
+        {
+            return write_response(
+                &mut stream,
+                fail("400 Bad Request", "Expected a form submission."),
+            );
+        }
+        let params = parse_params(&String::from_utf8_lossy(
+            &data[header_end..header_end + content_len],
+        ));
+        let to = param(&params, "to").trim();
+        let body = param(&params, "body");
+        return write_response(
+            &mut stream,
+            match communications::personal_link(to, body) {
+                Ok(link) => html(views::personal_result(&link, to, body)),
+                Err(error) => fail("400 Bad Request", error),
+            },
+        );
+    }
+    if [
+        "/gmail/connect",
+        "/gmail/inbox",
+        "/gmail/disconnect",
+        "/gmail/preview",
+        "/whatsapp/preview",
+        "/communications/approve",
+    ]
+    .contains(&route)
+        && method == "POST"
+    {
+        if !content_type
+            .to_ascii_lowercase()
+            .starts_with("application/x-www-form-urlencoded")
+        {
+            return write_response(
+                &mut stream,
+                fail("400 Bad Request", "Expected a form submission."),
+            );
+        }
+        let params = parse_params(&String::from_utf8_lossy(
+            &data[header_end..header_end + content_len],
+        ));
+        if !communications::authorized(param(&params, "access_token")) {
+            return write_response(
+                &mut stream,
+                fail(
+                    "403 Forbidden",
+                    "Invalid local communications token or communications are disabled.",
+                ),
+            );
+        }
+        let response = match route {
+            "/gmail/connect" => match communications::start(port) { Ok(url) => html(views::oauth_link(&url)), Err(e) => fail("503 Service Unavailable", e) },
+            "/gmail/inbox" => match communications::inbox(port) { Ok(mail) => html(views::inbox_page(&mail, false)), Err(e) => fail("503 Service Unavailable", e) },
+            "/gmail/disconnect" => match communications::disconnect(port) { Ok(()) => html(views::communication_result("Local Gmail credentials removed. Revoke access in your Google account if desired.")), Err(e) => fail("503 Service Unavailable", e) },
+            "/gmail/preview" | "/whatsapp/preview" => {
+                let pending = if route == "/gmail/preview" { Pending::Email{to:param(&params,"to").trim().into(),subject:param(&params,"subject").trim().into(),body:param(&params,"body").into()} } else { Pending::WhatsApp{to:param(&params,"to").trim().into(),body:param(&params,"body").into()} };
+                match approvals.create(pending.clone(), port) { Ok(nonce) => html(views::approval(&pending, &nonce)), Err(e) => fail("400 Bad Request", e) }
+            }
+            "/communications/approve" => {
+                if param(&params, "approved") != "yes" {
+                    fail("400 Bad Request", "Explicit approval is required.")
+                } else {
+                    match approvals.take(param(&params, "nonce")) {
+                        Ok(pending) => {
+                            let message = match &pending {
+                                Pending::Email { .. } => "Gmail accepted the email. Check Gmail for its status.",
+                                Pending::WhatsApp { .. } => "WhatsApp accepted the request. Delivery is not tracked; check WhatsApp for final status.",
+                            };
+                            match pending.send(port) {
+                                Ok(()) => html(views::communication_result(message)),
+                                Err(e) => fail("503 Service Unavailable", e),
+                            }
+                        }
+                        Err(e) => fail("400 Bad Request", e),
+                    }
+                }
+            }
+            _ => unreachable!(),
+        };
+        return write_response(&mut stream, response);
     }
     if route == "/mysql/test" && method == "POST" {
         if !mysql::enabled() {
@@ -694,6 +777,22 @@ fn handle(
                 ),
             );
         }
+        // Gmail requests are intercepted locally, never sent to the model.
+        if communications::inbox_intent(question) {
+            if !communications::authorized(param(&form, "access_token")) {
+                return write_response(&mut stream, fail("403 Forbidden", "Enter the local communications token in Agent Chat and connect Gmail in Integrations."));
+            }
+            return write_response(
+                &mut stream,
+                match communications::inbox(port) {
+                    Ok(mail) => html(views::inbox_page(&mail, true)),
+                    Err(error) => fail("503 Service Unavailable", error),
+                },
+            );
+        }
+        if communications::compose_intent(question) {
+            return write_response(&mut stream, html(views::email_compose(Some(question))));
+        }
         return write_response(
             &mut stream,
             html(views::agent(question, &database, &client, true)),
@@ -767,7 +866,11 @@ fn write_response(stream: &mut TcpStream, response: Response) -> std::io::Result
         .location
         .map(|x| format!("Location: {x}\r\n"))
         .unwrap_or_default();
-    let frame_ancestors = if mysql::enabled() { "'none'" } else { "*" };
+    let frame_ancestors = if mysql::enabled() || communications::enabled() {
+        "'none'"
+    } else {
+        "*"
+    };
     write!(stream,"HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors {}\r\n{}Connection: close\r\n\r\n{}",response.status,response.content_type,response.body.len(),frame_ancestors,location,response.body)?;
     stream.flush()
 }
@@ -797,6 +900,13 @@ pub fn run() -> std::io::Result<()> {
     {
         return Err(std::io::Error::other("MySQL mode requires WEB_BIND=127.0.0.1 and a local access token of at least 24 characters"));
     }
+    if communications::enabled()
+        && (bind_ip != std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+            || !communications::access_configured())
+    {
+        return Err(std::io::Error::other("Communications mode requires WEB_BIND=127.0.0.1 and a local access token of 24–1024 characters"));
+    }
+    let approvals = Arc::new(Approvals::default());
     let client = Arc::new(ModelClient::from_env().map_err(std::io::Error::other)?);
     let listener = TcpListener::bind((bind_ip, port))?;
     let port = listener.local_addr()?.port();
@@ -808,8 +918,9 @@ pub fn run() -> std::io::Result<()> {
                 let path = Arc::clone(&path);
                 let database = Arc::clone(&database);
                 let client = Arc::clone(&client);
+                let approvals = Arc::clone(&approvals);
                 thread::spawn(move || {
-                    if let Err(e) = handle(stream, state, path, database, client, port) {
+                    if let Err(e) = handle(stream, state, path, database, client, approvals, port) {
                         eprintln!("Request failed: {e}")
                     }
                 });

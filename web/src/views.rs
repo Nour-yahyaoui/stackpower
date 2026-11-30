@@ -1,4 +1,5 @@
 use crate::{
+    communications::{self, Mail, Pending},
     database::Database,
     demo::DATASETS,
     model::{self, Memory, State, Workflow, DOCS},
@@ -600,7 +601,7 @@ pub fn agent(question: &str, db: &Database, client: &ModelClient, submitted: boo
     } else {
         "Submitting a non-database question sends its text to the configured model service. No workspace data is attached. Model answers may be wrong; always verify them."
     };
-    let body=format!("<div class='chat-layout'><section class='panel chat-panel'><div class='chat-heading'><span class='mini-icon purple'>✦</span><div><h2>StackPower Agent</h2><p><span class='online-dot'></span> {}</p></div>{}</div><div class='chat-body'>{content}</div><form class='chat-input' action='/agent' method='post'><input name='q' placeholder='Ask a question...' required maxlength='4000'><button aria-label='Send message'>→</button></form><p class='chat-disclaimer'>{}</p></section><aside class='chat-aside'><div class='panel info-panel'><span class='mini-icon purple'>{}</span><h3>About answers</h3><p>Questions containing “database” use fixed read-only SQLite queries. Example links use the offline demo. Model requests do not search company files, uploads, memory or MySQL.</p><a class='text-link' href='/database'>Explore database →</a></div></aside></div>",esc(&description),badge("DEMO","purple"),esc(disclaimer),icon("shield"));
+    let body=format!("<div class='chat-layout'><section class='panel chat-panel'><div class='chat-heading'><span class='mini-icon purple'>✦</span><div><h2>StackPower Agent</h2><p><span class='online-dot'></span> {}</p></div>{}</div><div class='chat-body'>{content}</div><form class='chat-input' action='/agent' method='post'><input name='q' placeholder='Ask a question...' required maxlength='4000'>{}<button aria-label='Send message'>→</button></form><p class='chat-disclaimer'>{}</p></section><aside class='chat-aside'><div class='panel info-panel'><span class='mini-icon purple'>{}</span><h3>About answers</h3><p>Questions containing “database” use fixed read-only SQLite queries. Example links use the offline demo. Model requests do not search company files, uploads, memory or MySQL. Ask “read my inbox” with your local token, or request “send email to … subject: … message: …” for approval.</p><a class='text-link' href='/database'>Explore database →</a></div></aside></div>",esc(&description),badge("DEMO","purple"),if communications::enabled(){"<input class='chat-token' type='password' name='access_token' placeholder='Local token for Gmail' autocomplete='off'>"}else{""},esc(disclaimer),icon("shield"));
     layout(
         "Agent Chat",
         "Ask questions across your company knowledge.",
@@ -659,15 +660,129 @@ pub fn workflow_run(w: &Workflow) -> String {
         &body,
     )
 }
-pub fn integrations(state: &State) -> String {
-    let body=format!("<div class='integrations'><div class='notice'>{}<span><strong>Demo mode: emails are not sent.</strong> Gmail connection is simulated; no Google account is accessed.</span></div><section class='panel integration-card'><div class='gmail-logo'>{}</div><div><div class='integration-title'><h2>Gmail</h2>{}</div><p>Prepare email drafts from your workspace. Sending always requires approval.</p></div><form action='/integrations/toggle' method='post'><button class='button secondary'>{}</button></form></section><section class='panel integration-card'><span class='mini-icon blue'>▤</span><div><div class='integration-title'><h2>MySQL / MariaDB</h2><span class='badge'>Optional</span></div><p>Test a local XAMPP connection and inspect allowlisted schema metadata.</p></div><a class='button secondary' href='/mysql'>Configure connection</a></section><section class='panel email-compose'><h2>Prepare an email draft</h2><p>Draft locally for review. This demo does not send or create a Gmail draft.</p><form action='/integrations/draft' method='post'><label>TO</label><input class='field' name='to' type='email' required placeholder='sara@example.com'><label>SUBJECT</label><input class='field' name='subject' required maxlength='200' placeholder='Monthly report'><label>MESSAGE</label><textarea class='field' name='body' required maxlength='10000' placeholder='Write your message...'></textarea><button class='button primary'>Prepare draft</button></form></section></div>",icon("shield"),icon("integration"),badge(if state.connected{"Simulated connection"}else{"Not connected"},if state.connected{"green"}else{"gray"}),if state.connected{"Disconnect"}else{"Connect Gmail"});
+pub fn integrations(_state: &State, connected_notice: bool) -> String {
+    let gmail = if communications::enabled() {
+        r#"<section class='panel comm-card'><div class='comm-head'><span class='mini-icon purple'>✉</span><div><h2>Gmail</h2><p>Connect with Google OAuth. Inbox access and sending need your local token.</p></div><span class='badge green'>Local mode</span></div><div class='comm-grid'><form method='post' action='/gmail/connect'><label>LOCAL ACCESS TOKEN</label><input class='field' type='password' name='access_token' autocomplete='off' required><button class='button secondary'>Connect Google account</button></form><form method='post' action='/gmail/inbox'><label>LOCAL ACCESS TOKEN</label><input class='field' type='password' name='access_token' autocomplete='off' required><button class='button secondary'>Read latest inbox</button></form><form method='post' action='/gmail/disconnect'><label>LOCAL ACCESS TOKEN</label><input class='field' type='password' name='access_token' autocomplete='off' required><button class='button danger'>Disconnect locally</button></form></div><p class='comm-note'>Reads up to five inbox messages. Email content is not sent to the AI model. See the README for OAuth setup and permissions.</p><a class='button primary' href='/gmail/compose'>Compose email →</a></section>"#
+    } else {
+        "<section class='panel comm-card'><div class='comm-head'><span class='mini-icon purple'>✉</span><div><h2>Gmail</h2><p>Connect Gmail, read your inbox, and prepare an email for approval.</p></div><span class='badge'>Disabled</span></div><p class='comm-note'>Real Gmail access is disabled. Configure local-only communications and Google OAuth in the README. The app does not use the Gmail account connected to this Arena conversation.</p></section>"
+    };
+    let business = if communications::enabled() {
+        "<a class='button secondary' href='/whatsapp/business'>Prepare Business API message →</a>"
+    } else {
+        "<p class='comm-note'>Optional Business API sending requires local-only setup and explicit approval. See README.</p>"
+    };
+    let notice = if connected_notice {
+        "<div class='notice'><span>Google authorization completed. You can now read your inbox with the local access token.</span></div>"
+    } else {
+        ""
+    };
+    let body = format!(
+        r#"<div class='integrations'>{notice}<div class='notice'><span><strong>Review before sending.</strong> Gmail and Business API sends require separate approval and must be enabled on the server. Workflows never send messages.</span></div>{gmail}<section class='panel comm-card'><div class='comm-head'><span class='mini-icon green'>◉</span><div><h2>WhatsApp</h2><p>Try your personal WhatsApp, or use the official Business API.</p></div><span class='badge green'>Manual option</span></div><form method='post' action='/whatsapp/personal'><div class='comm-grid'><div><label>PHONE NUMBER WITH COUNTRY CODE</label><input class='field' name='to' inputmode='numeric' placeholder='216...' required maxlength='15'></div><div><label>MESSAGE</label><textarea class='field' name='body' required maxlength='4096' placeholder='Write your message...'></textarea></div></div><p class='comm-note'>We prepare a link; WhatsApp opens separately and you choose whether to send.</p><button class='button primary'>Preview WhatsApp link</button></form><div class='comm-separator'></div>{business}</section><section class='panel integration-card'><span class='mini-icon blue'>▤</span><div><div class='integration-title'><h2>MySQL / MariaDB</h2><span class='badge'>Optional</span></div><p>Test a local XAMPP connection and inspect allowlisted schema metadata.</p></div><a class='button secondary' href='/mysql'>Configure connection</a></section></div>"#
+    );
     layout(
         "Integrations",
-        "Connect the tools your company uses.",
+        "Bring your communication tools together.",
         "/integrations",
         &body,
     )
 }
+fn token_input() -> &'static str {
+    "<label>LOCAL ACCESS TOKEN</label><input class='field' type='password' name='access_token' autocomplete='off' required>"
+}
+pub fn email_compose(agent_request: Option<&str>) -> String {
+    let intro = if agent_request.is_some() {
+        "The agent prepared a compose form. Fill in the exact recipient and message; nothing is sent without your separate approval."
+    } else {
+        "Prepare a message, then review and approve it before sending."
+    };
+    let status = if communications::email_enabled() {
+        "Real email sending is enabled locally."
+    } else {
+        "Real email sending is disabled. Enable it in server configuration to request approval."
+    };
+    let (to, subject, message) = agent_request
+        .map(communications::agent_email_fields)
+        .unwrap_or_default();
+    let body = format!("<section class='panel form-panel'><div class='notice'><span>{} {}</span></div><form method='post' action='/gmail/preview'>{}<label>TO</label><input class='field' type='email' name='to' maxlength='254' required placeholder='recipient@example.com' value='{}'><label>SUBJECT</label><input class='field' name='subject' maxlength='200' value='{}' required><label>MESSAGE</label><textarea class='field' name='body' maxlength='10000' required>{}</textarea><div class='form-actions'><a class='button secondary' href='/integrations'>Cancel</a><button class='button primary'>Review email →</button></div></form></section>",esc(intro),esc(status),token_input(),esc(&to),esc(&subject),esc(&message));
+    layout(
+        "Compose email",
+        "A human must approve every real send.",
+        "/integrations",
+        &body,
+    )
+}
+pub fn business_compose() -> String {
+    let body = format!("<section class='panel form-panel'><div class='notice'><span>Official WhatsApp Business Cloud API sends free-form text only within the recipient’s customer-service window. Obtain consent. No incoming messages, templates, or delivery status are implemented.</span></div><form method='post' action='/whatsapp/preview'>{}<label>PHONE NUMBER WITH COUNTRY CODE (DIGITS ONLY)</label><input class='field' name='to' inputmode='numeric' maxlength='15' required><label>MESSAGE</label><textarea class='field' name='body' maxlength='4096' required></textarea><div class='form-actions'><a class='button secondary' href='/integrations'>Cancel</a><button class='button primary'>Review message →</button></div></form><p class='comm-note'>Business API sending is {}. Set server-side credentials and the explicit sending flag; see README.</p></section>", token_input(),if communications::whatsapp_enabled(){"enabled"}else{"disabled"});
+    layout(
+        "WhatsApp Business",
+        "Prepare a business message for approval.",
+        "/integrations",
+        &body,
+    )
+}
+pub fn oauth_link(url: &str) -> String {
+    let body=format!("<section class='panel form-panel'><h2>Continue to Google</h2><p>Google will ask for Gmail read and send permissions. Only connect an account you control. The local OAuth token is stored unencrypted on this machine.</p><div class='form-actions'><a class='button secondary' href='/integrations'>Cancel</a><a class='button primary' href='{}' rel='noreferrer'>Continue to Google →</a></div></section>",esc(url));
+    layout(
+        "Connect Gmail",
+        "Authorize a local Google connection.",
+        "/integrations",
+        &body,
+    )
+}
+pub fn personal_result(link: &str, to: &str, text: &str) -> String {
+    let body=format!("<section class='panel form-panel'><div class='notice'><span>Nothing has been sent. The link opens WhatsApp, where you decide whether to send.</span></div><label>TO</label><p>{}</p><label>MESSAGE</label><div class='text-preview'>{}</div><div class='form-actions'><a class='button secondary' href='/integrations'>Back</a><a class='button primary' href='{}' target='_blank' rel='noopener noreferrer'>Open WhatsApp ↗</a></div></section>",esc(to),esc(text),esc(link));
+    layout(
+        "WhatsApp preview",
+        "Review before opening WhatsApp.",
+        "/integrations",
+        &body,
+    )
+}
+pub fn approval(pending: &Pending, nonce: &str) -> String {
+    let (kind, to, subject, body) = match pending {
+        Pending::Email { to, subject, body } => {
+            ("Email", to.as_str(), Some(subject.as_str()), body.as_str())
+        }
+        Pending::WhatsApp { to, body } => ("WhatsApp Business", to.as_str(), None, body.as_str()),
+    };
+    let subj = subject
+        .map(|s| format!("<label>SUBJECT</label><p>{}</p>", esc(s)))
+        .unwrap_or_default();
+    let content=format!("<section class='panel form-panel'><div class='notice'><span><strong>Not sent yet.</strong> Review the recipient and message carefully. This action sends a real message after approval.</span></div><label>CHANNEL</label><p>{}</p><label>TO</label><p>{}</p>{subj}<label>MESSAGE</label><div class='text-preview'>{}</div><form action='/communications/approve' method='post'><input type='hidden' name='nonce' value='{}'>{}<p class='comm-check'><label><input type='checkbox' name='approved' value='yes' required> I approve sending this exact message.</label></p><div class='form-actions'><a class='button secondary' href='/integrations'>Cancel</a><button class='button primary'>Approve &amp; send</button></div></form><small>Approval expires after five minutes and can be used once. If delivery is uncertain, check the provider before retrying.</small></section>",esc(kind),esc(to),esc(body),esc(nonce),token_input());
+    layout(
+        "Review and approve",
+        "A separate approval is required for real sending.",
+        "/integrations",
+        &content,
+    )
+}
+pub fn inbox_page(messages: &[Mail], from_agent: bool) -> String {
+    let items=messages.iter().map(|m|format!("<article class='panel comm-mail'><div class='comm-mail-top'><strong>{}</strong><small>{}</small></div><h3>{}</h3><pre>{}</pre></article>",esc(&m.from),esc(&m.date),esc(&m.subject),esc(&m.body))).collect::<String>();
+    let empty = if items.is_empty() {
+        "<div class='panel worker-empty'><h3>No messages in the inbox.</h3></div>"
+    } else {
+        ""
+    };
+    let body=format!("<div class='notice'><span>Latest five inbox messages, with up to 4,000 characters of inline plain text each. Attachments are not opened or downloaded separately. Nothing is sent to the AI model.</span></div><div class='comm-inbox'>{items}{empty}</div><div class='form-actions'><a class='button secondary' href='{}'>← Back</a></div>",if from_agent{"/agent"}else{"/integrations"});
+    layout(
+        if from_agent {
+            "Agent · Inbox"
+        } else {
+            "Gmail inbox"
+        },
+        "Read recent messages without marking them as read.",
+        if from_agent {
+            "/agent"
+        } else {
+            "/integrations"
+        },
+        &body,
+    )
+}
+pub fn communication_result(text: &str) -> String {
+    layout("Communications", "Action completed.", "/integrations", &format!("<section class='panel form-panel'><div class='notice'><span>{}</span></div><a class='button secondary' href='/integrations'>Back to integrations</a></section>",esc(text)))
+}
+
 pub fn mysql_setup(enabled: bool, token_configured: bool) -> String {
     let status = if enabled && token_configured {
         badge("Ready to test", "green")
@@ -704,15 +819,6 @@ pub fn mysql_result(result: Result<Metadata, &'static str>) -> String {
     )
 }
 
-pub fn draft_review(to: &str, subject: &str, body: &str) -> String {
-    let html=format!("<div class='panel form-panel'><div class='notice'>{}<span>Preview only. Nothing has been sent or saved to Gmail.</span></div><label>TO</label><p>{}</p><label>SUBJECT</label><p>{}</p><label>MESSAGE</label><div class='text-preview'>{}</div><div class='form-actions'><a class='button secondary' href='/integrations'>Back to integrations</a></div></div>",icon("shield"),esc(to),esc(subject),esc(body));
-    layout(
-        "Email draft preview",
-        "Review your local draft.",
-        "/integrations",
-        &html,
-    )
-}
 pub fn activity(state: &State) -> String {
     let body=format!("<section class='panel activity-full'><div class='panel-head'><div><h2>Workspace activity</h2><p>Actions taken in this demo workspace.</p></div>{}</div>{}</section>",badge(&format!("{} events",state.events.len()),"gray"),timeline(state,usize::MAX));
     layout(
@@ -724,8 +830,13 @@ pub fn activity(state: &State) -> String {
 }
 pub fn settings(client: &ModelClient) -> String {
     let body = format!(
-        r#"<div class="settings-grid"><section class="panel settings-card"><h2>Workspace details</h2><p>Information about your demo company.</p><label>WORKSPACE NAME</label><input class="field" value="ESP4328" readonly><label>LOCATION</label><input class="field" value="Tunis, Tunisia" readonly><label>DEFAULT CURRENCY</label><input class="field" value="TND" readonly></section><section class="panel settings-card"><h2>Demo environment</h2><p>The Rust-rendered preview stores workspace changes and the SQLite demo database unencrypted on the server. Database queries are read-only; Gmail and workflow runs are simulated. Do not upload sensitive information.</p><div class="setting-row"><span><strong>Demo mode</strong><small>Safe simulated actions</small></span><span class="badge green">Enabled</span></div><div class="setting-row"><span><strong>AI provider</strong><small>Configured on the server</small></span><span class="badge">{}</span></div><div class="setting-row"><span><strong>Real email sending</strong><small>No messages are sent</small></span><span class="badge">Disabled</span></div><form action="/settings/reset" method="post"><button class="button danger" onclick="return confirm('Reset workspace data? The SQLite database will not be reset.')">Reset workspace data</button></form></section></div>"#,
-        esc(client.label())
+        r#"<div class="settings-grid"><section class="panel settings-card"><h2>Workspace details</h2><p>Information about your demo company.</p><label>WORKSPACE NAME</label><input class="field" value="ESP4328" readonly><label>LOCATION</label><input class="field" value="Tunis, Tunisia" readonly><label>DEFAULT CURRENCY</label><input class="field" value="TND" readonly></section><section class="panel settings-card"><h2>Demo environment</h2><p>The Rust-rendered preview stores workspace changes and the SQLite demo database unencrypted on the server. Database queries are read-only; workflow runs are simulated. Gmail sending is separately opt-in and approval-gated. Do not upload sensitive information.</p><div class="setting-row"><span><strong>Demo mode</strong><small>Safe simulated actions</small></span><span class="badge green">Enabled</span></div><div class="setting-row"><span><strong>AI provider</strong><small>Configured on the server</small></span><span class="badge">{}</span></div><div class="setting-row"><span><strong>Real email sending</strong><small>Separate server opt-in and approval required</small></span><span class="badge">{}</span></div><form action="/settings/reset" method="post"><button class="button danger" onclick="return confirm('Reset workspace data? The SQLite database will not be reset.')">Reset workspace data</button></form></section></div>"#,
+        esc(client.label()),
+        if communications::email_enabled() {
+            "Enabled"
+        } else {
+            "Disabled"
+        }
     );
     layout(
         "Settings",

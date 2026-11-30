@@ -19,3 +19,5 @@ data/uploads/*
 __pycache__/
 
 /data/worker/
+
+/data/communications/
