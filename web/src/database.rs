@@ -251,19 +251,10 @@ impl Database {
     }
     // Explicitly require a database keyword so existing example-file questions keep their meaning.
     pub fn answer(&self, question: &str) -> Option<Result<DbAnswer, String>> {
-        let q = question.to_lowercase();
-        if ![
-            "database",
-            "sqlite",
-            "base de données",
-            "base de donnees",
-            "bdd",
-        ]
-        .iter()
-        .any(|w| q.contains(w))
-        {
+        if !is_database_question(question) {
             return None;
         }
+        let q = question.to_lowercase();
         let result = if ["unpaid", "impay", "non pay"].iter().any(|w| q.contains(w)) {
             self.read(UNPAID).map(|rows| DbAnswer {
                 text: if rows.is_empty() {
@@ -353,6 +344,18 @@ impl Database {
         };
         Some(result)
     }
+}
+pub fn is_database_question(question: &str) -> bool {
+    let q = question.to_lowercase();
+    [
+        "database",
+        "sqlite",
+        "base de données",
+        "base de donnees",
+        "bdd",
+    ]
+    .iter()
+    .any(|word| q.contains(word))
 }
 fn tnd(millimes: &str) -> String {
     match millimes.parse::<i64>() {

@@ -109,6 +109,12 @@ impl ModelClient {
                 Some(3) => "The model service rejected the request. Check your model, credentials and service configuration.",
                 Some(4) => "Could not reach the model service or the request timed out.",
                 Some(5) => "The model service returned an invalid or empty response.",
+                Some(6) => "The model service rejected the request (HTTP 401). Check the API key in the environment of the running web server, then restart it.",
+                Some(7) => "The model service rejected the request (HTTP 403). Check the API key permissions and provider account access.",
+                Some(8) => "The model service rejected the request (HTTP 404). Check that the configured model and endpoint are available.",
+                Some(9) => "The model service rejected the request (HTTP 429). Rate limit or quota reached; wait and check your provider limits before trying again.",
+                Some(10) => "The model service rejected the request (HTTP 400). Check the configured model and provider settings.",
+                Some(11) => "The model service is temporarily unavailable (HTTP 5xx). Try again later.",
                 _ => "Model transport failed. Check the server configuration.",
             });
         }
@@ -157,8 +163,9 @@ try:
     if not isinstance(text, str) or not text.strip() or len(text.encode('utf-8')) > 32768:
         sys.exit(5)
     sys.stdout.buffer.write(text.encode('utf-8'))
-except urllib.error.HTTPError:
-    sys.exit(3)
+except urllib.error.HTTPError as error:
+    # Report only a known status category, never provider response bodies or secrets.
+    sys.exit({400: 10, 401: 6, 403: 7, 404: 8, 429: 9}.get(error.code, 11 if 500 <= error.code <= 599 else 3))
 except (urllib.error.URLError, TimeoutError, OSError):
     sys.exit(4)
 except Exception:
@@ -265,6 +272,29 @@ mod tests {
         assert!(client("http://127.0.0.1:1".into())
             .answer(&"a".repeat(4001))
             .is_err());
+    }
+    #[test]
+    fn http_errors_report_safe_actionable_categories() {
+        for (code, expected) in [
+            (400, "HTTP 400"),
+            (401, "HTTP 401"),
+            (403, "HTTP 403"),
+            (404, "HTTP 404"),
+            (429, "HTTP 429"),
+            (503, "HTTP 5xx"),
+        ] {
+            let response: &'static str = Box::leak(
+                format!(
+                    "HTTP/1.1 {code} Error\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret"
+                )
+                .into_boxed_str(),
+            );
+            let (url, server) = fixture(response);
+            let error = client(url).answer("hello").unwrap_err();
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("secret"));
+            server.join().unwrap();
+        }
     }
     #[test]
     fn groq_payload_and_response_are_supported_without_a_live_api_key() {

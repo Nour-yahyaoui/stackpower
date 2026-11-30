@@ -12,10 +12,35 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 const MAX_REQUEST: usize = 256 * 1024;
 const MAX_WORKER_REQUEST: usize = 10 * 1024 * 1024 + 16 * 1024;
+// Single-user guard: reject overlap and enforce spacing, without retries or a queue.
+#[derive(Default)]
+struct ModelGate(Mutex<(bool, Option<Instant>)>);
+struct ModelPermit<'a>(&'a ModelGate);
+impl ModelGate {
+    fn acquire(&self) -> Option<ModelPermit<'_>> {
+        let mut state = self.0.lock().ok()?;
+        if state.0
+            || state
+                .1
+                .is_some_and(|start| start.elapsed() < Duration::from_secs(2))
+        {
+            return None;
+        }
+        *state = (true, Some(Instant::now()));
+        Some(ModelPermit(self))
+    }
+}
+impl Drop for ModelPermit<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0 .0.lock() {
+            state.0 = false;
+        }
+    }
+}
 const STYLE: &str = include_str!("../static/style.css");
 type Params = HashMap<String, Vec<String>>;
 fn decode(s: &str) -> String {
@@ -464,6 +489,7 @@ fn handle(
     database: Arc<Database>,
     client: Arc<ModelClient>,
     approvals: Arc<Approvals>,
+    model_gate: Arc<ModelGate>,
     port: u16,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -793,6 +819,14 @@ fn handle(
         if communications::compose_intent(question) {
             return write_response(&mut stream, html(views::email_compose(Some(question))));
         }
+        let _permit = if !client.is_offline() && !crate::database::is_database_question(question) {
+            match model_gate.acquire() {
+                Some(permit) => Some(permit),
+                None => return write_response(&mut stream, fail("429 Too Many Requests", "An AI request is already running or was sent less than two seconds ago. Please wait before trying again.")),
+            }
+        } else {
+            None
+        };
         return write_response(
             &mut stream,
             html(views::agent(question, &database, &client, true)),
@@ -907,6 +941,7 @@ pub fn run() -> std::io::Result<()> {
         return Err(std::io::Error::other("Communications mode requires WEB_BIND=127.0.0.1 and a local access token of 24–1024 characters"));
     }
     let approvals = Arc::new(Approvals::default());
+    let model_gate = Arc::new(ModelGate::default());
     let client = Arc::new(ModelClient::from_env().map_err(std::io::Error::other)?);
     let listener = TcpListener::bind((bind_ip, port))?;
     let port = listener.local_addr()?.port();
@@ -919,8 +954,11 @@ pub fn run() -> std::io::Result<()> {
                 let database = Arc::clone(&database);
                 let client = Arc::clone(&client);
                 let approvals = Arc::clone(&approvals);
+                let model_gate = Arc::clone(&model_gate);
                 thread::spawn(move || {
-                    if let Err(e) = handle(stream, state, path, database, client, approvals, port) {
+                    if let Err(e) = handle(
+                        stream, state, path, database, client, approvals, model_gate, port,
+                    ) {
                         eprintln!("Request failed: {e}")
                     }
                 });
@@ -933,6 +971,16 @@ pub fn run() -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn model_gate_rejects_overlap_and_rapid_repeat() {
+        let gate = ModelGate::default();
+        let permit = gate.acquire().unwrap();
+        assert!(gate.acquire().is_none());
+        drop(permit);
+        assert!(gate.acquire().is_none());
+        gate.0.lock().unwrap().1 = Some(Instant::now() - Duration::from_secs(3));
+        assert!(gate.acquire().is_some());
+    }
     #[test]
     fn form_decode_handles_unicode_and_repeated_steps() {
         let p = parse_params("q=Salut+%C3%A9t%C3%A9&step=a&step=b");
