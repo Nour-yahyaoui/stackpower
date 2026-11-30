@@ -1,6 +1,8 @@
 use crate::{
+    database::Database,
     demo::DATASETS,
     model::{self, Memory, State, Workflow, DOCS},
+    mysql::Metadata,
 };
 use std::fmt::Write;
 
@@ -67,6 +69,7 @@ pub fn layout(title: &str, subtitle: &str, current: &str, body: &str) -> String 
                 ("/", "Dashboard", "dashboard"),
                 ("/memory", "Memory Center", "memory"),
                 ("/data", "Data Center", "data"),
+                ("/database", "Demo Database", "data"),
                 ("/agent", "Agent Chat", "agent")
             ],
             current
@@ -83,6 +86,7 @@ pub fn layout(title: &str, subtitle: &str, current: &str, body: &str) -> String 
             "MANAGE",
             &[
                 ("/integrations", "Integrations", "integration"),
+                ("/mysql", "MySQL / XAMPP", "data"),
                 ("/activity", "Activity Log", "activity"),
                 ("/settings", "Settings", "settings")
             ],
@@ -382,14 +386,62 @@ pub fn source_detail(state: &State, name: &str) -> Option<String> {
         &body,
     ))
 }
-pub fn agent(question: &str) -> String {
+pub fn database(db: &Database) -> Result<String, String> {
+    let tables = db.tables()?;
+    let mut cards = String::new();
+    for table in tables {
+        let headers = table
+            .columns
+            .iter()
+            .map(|c| format!("<th>{}</th>", esc(c)))
+            .collect::<String>();
+        let rows = table
+            .rows
+            .iter()
+            .map(|row| {
+                format!(
+                    "<tr>{}</tr>",
+                    row.iter()
+                        .map(|value| format!("<td>{}</td>", esc(value)))
+                        .collect::<String>()
+                )
+            })
+            .collect::<String>();
+        let _ = write!(cards,"<section class='panel database-card' id='{}'><div class='panel-head'><div><h2>{}</h2><p>{}</p></div>{}</div><div class='table-wrap'><table><thead><tr>{headers}</tr></thead><tbody>{rows}</tbody></table></div></section>",table.id,table.title,if table.id == "orders" { "Live rows joined with customers and products" } else { "Live rows from this table" },badge(&format!("{} shown · max 100",table.rows.len()),"purple"));
+    }
+    let body = format!("<div class='db-intro'><div><span class='mini-icon purple'>{}</span><h2>ESP4328 demo database</h2><p>Three related SQLite tables with fictional records. Values below are read live from the database; 1,000 millimes = 1 TND.</p><div class='db-actions'><a class='button primary' href='/agent?q={}'>Ask about unpaid orders →</a><a class='button secondary' href='/agent?q={}'>Calculate total sales</a></div></div><div class='db-relationship'><span>customers</span><b>1 → many</b><span>orders</span><b>many ← 1</b><span>products</span></div></div><div class='notice db-notice'>{}<span>Demo data only. Queries are fixed and read-only. The database is separate from the sample Excel files and the experimental Actix backend.</span></div><div class='database-grid'>{cards}</div>",icon("data"),url("database unpaid orders"),url("database total sales"),icon("shield"));
+    Ok(layout(
+        "Demo Database",
+        "Explore three related tables and ask the agent about live SQLite data.",
+        "/database",
+        &body,
+    ))
+}
+
+pub fn agent(question: &str, db: &Database) -> String {
     let content = if question.trim().is_empty() {
-        format!("<div class='chat-welcome'><div class='welcome-icon'>✦</div><h2>What can I help you find?</h2><p>Ask about your company, data, or workflows. I'll show you where the answer came from.</p><div class='suggestions'>{}</div></div>",["What was the total salary expense in November 2026?","Which products are low in stock?","What is our refund policy for damaged products?","Which COD deliveries are still pending?"].iter().map(|q|format!("<a href='/agent?q={}'>{} ↗</a>",url(q),esc(q))).collect::<String>())
+        format!("<div class='chat-welcome'><div class='welcome-icon'>✦</div><h2>What can I help you find?</h2><p>Ask about the example files or the demo SQLite database. I'll show you where the answer came from.</p><div class='suggestions'>{}</div></div>",["What was the total salary expense in November 2026?","Which products are low in stock?","Database: show unpaid orders","Database: what is total sales?","Database: list customers","Database: which products are low in stock?"].iter().map(|q|format!("<a href='/agent?q={}'>{} ↗</a>",url(q),esc(q))).collect::<String>())
+    } else if let Some(result) = db.answer(question) {
+        let (text, description, sources) = match result {
+            Ok(a) => (
+                a.text,
+                a.query_description.to_string(),
+                a.tables
+                    .iter()
+                    .map(|t| format!("<a href='/database#{}'>▤ SQLite: {}</a>", url(t), esc(t)))
+                    .collect::<String>(),
+            ),
+            Err(error) => {
+                eprintln!("SQLite demo query failed: {error}");
+                ("La base SQLite est indisponible ; aucune réponse n'a été calculée. Veuillez vérifier le serveur.".into(), "Database query failed".into(), String::new())
+            }
+        };
+        format!("<div class='message user'><div class='message-avatar'>SB</div><div class='message-content'><strong>You</strong><p>{}</p></div></div><div class='message assistant'><div class='message-avatar'>✦</div><div class='message-content'><strong>StackPower Agent</strong><p>{}</p><details><summary>View database query details</summary><div class='tool-list'><span>◉ {}</span></div></details><div class='source-chips'>{}</div></div></div>",esc(question),esc(&text),esc(&description),sources)
     } else {
         let a = model::answer(question);
         format!("<div class='message user'><div class='message-avatar'>SB</div><div class='message-content'><strong>You</strong><p>{}</p></div></div><div class='message assistant'><div class='message-avatar'>✦</div><div class='message-content'><strong>StackPower Agent</strong><p>{}</p><details><summary>View {} simulated tool calls</summary><div class='tool-list'>{}</div></details><div class='source-chips'>{}</div></div></div>",esc(question),esc(&a.text),a.tools.len(),a.tools.iter().map(|t|format!("<span>✓ {}</span>",esc(t))).collect::<String>(),a.sources.iter().map(|s|format!("<a href='/data/source?name={}'>▤ {}</a>",url(s),esc(s))).collect::<String>())
     };
-    let body=format!("<div class='chat-layout'><section class='panel chat-panel'><div class='chat-heading'><span class='mini-icon purple'>✦</span><div><h2>StackPower Agent</h2><p><span class='online-dot'></span> Offline demo assistant · Rule-based answers</p></div>{}</div><div class='chat-body'>{content}</div><form class='chat-input' action='/agent'><input name='q' placeholder='Ask anything about your company...' required><button aria-label='Send message'>→</button></form><p class='chat-disclaimer'>Demo answers are rule-based, not generated by AI. Always verify important information.</p></section><aside class='chat-aside'><div class='panel info-panel'><span class='mini-icon purple'>{}</span><h3>Grounded in sample data</h3><p>The demo assistant uses example company records and shows its sources. It does not search uploaded documents or call an external AI service.</p></div></aside></div>",badge("DEMO","purple"),icon("shield"));
+    let body=format!("<div class='chat-layout'><section class='panel chat-panel'><div class='chat-heading'><span class='mini-icon purple'>✦</span><div><h2>StackPower Agent</h2><p><span class='online-dot'></span> Offline demo assistant · Rule-based answers</p></div>{}</div><div class='chat-body'>{content}</div><form class='chat-input' action='/agent'><input name='q' placeholder='Ask about example files or the database...' required><button aria-label='Send message'>→</button></form><p class='chat-disclaimer'>Demo answers are rule-based, not generated by AI. Always verify important information.</p></section><aside class='chat-aside'><div class='panel info-panel'><span class='mini-icon purple'>{}</span><h3>Grounded in sample data</h3><p>Try the SQLite database with questions starting with “database”. Its queries are real and read-only. Example file tool calls are simulated. Uploaded documents are not searched.</p><a class='text-link' href='/database'>Explore database →</a></div></aside></div>",badge("DEMO","purple"),icon("shield"));
     layout(
         "Agent Chat",
         "Ask questions across your company knowledge.",
@@ -449,7 +501,7 @@ pub fn workflow_run(w: &Workflow) -> String {
     )
 }
 pub fn integrations(state: &State) -> String {
-    let body=format!("<div class='integrations'><div class='notice'>{}<span><strong>Demo mode: emails are not sent.</strong> Gmail connection is simulated; no Google account is accessed.</span></div><section class='panel integration-card'><div class='gmail-logo'>{}</div><div><div class='integration-title'><h2>Gmail</h2>{}</div><p>Prepare email drafts from your workspace. Sending always requires approval.</p></div><form action='/integrations/toggle' method='post'><button class='button secondary'>{}</button></form></section><section class='panel email-compose'><h2>Prepare an email draft</h2><p>Draft locally for review. This demo does not send or create a Gmail draft.</p><form action='/integrations/draft' method='post'><label>TO</label><input class='field' name='to' type='email' required placeholder='sara@example.com'><label>SUBJECT</label><input class='field' name='subject' required maxlength='200' placeholder='Monthly report'><label>MESSAGE</label><textarea class='field' name='body' required maxlength='10000' placeholder='Write your message...'></textarea><button class='button primary'>Prepare draft</button></form></section></div>",icon("shield"),icon("integration"),badge(if state.connected{"Simulated connection"}else{"Not connected"},if state.connected{"green"}else{"gray"}),if state.connected{"Disconnect"}else{"Connect Gmail"});
+    let body=format!("<div class='integrations'><div class='notice'>{}<span><strong>Demo mode: emails are not sent.</strong> Gmail connection is simulated; no Google account is accessed.</span></div><section class='panel integration-card'><div class='gmail-logo'>{}</div><div><div class='integration-title'><h2>Gmail</h2>{}</div><p>Prepare email drafts from your workspace. Sending always requires approval.</p></div><form action='/integrations/toggle' method='post'><button class='button secondary'>{}</button></form></section><section class='panel integration-card'><span class='mini-icon blue'>▤</span><div><div class='integration-title'><h2>MySQL / MariaDB</h2><span class='badge'>Optional</span></div><p>Test a local XAMPP connection and inspect allowlisted schema metadata.</p></div><a class='button secondary' href='/mysql'>Configure connection</a></section><section class='panel email-compose'><h2>Prepare an email draft</h2><p>Draft locally for review. This demo does not send or create a Gmail draft.</p><form action='/integrations/draft' method='post'><label>TO</label><input class='field' name='to' type='email' required placeholder='sara@example.com'><label>SUBJECT</label><input class='field' name='subject' required maxlength='200' placeholder='Monthly report'><label>MESSAGE</label><textarea class='field' name='body' required maxlength='10000' placeholder='Write your message...'></textarea><button class='button primary'>Prepare draft</button></form></section></div>",icon("shield"),icon("integration"),badge(if state.connected{"Simulated connection"}else{"Not connected"},if state.connected{"green"}else{"gray"}),if state.connected{"Disconnect"}else{"Connect Gmail"});
     layout(
         "Integrations",
         "Connect the tools your company uses.",
@@ -457,6 +509,42 @@ pub fn integrations(state: &State) -> String {
         &body,
     )
 }
+pub fn mysql_setup(enabled: bool, token_configured: bool) -> String {
+    let status = if enabled && token_configured {
+        badge("Ready to test", "green")
+    } else {
+        badge("Disabled", "gray")
+    };
+    let form = if enabled && token_configured {
+        "<form action='/mysql/test' method='post'><label>LOCAL ACCESS TOKEN</label><input class='field' type='password' name='access_token' minlength='24' maxlength='1024' autocomplete='off' required><div class='form-actions'><button class='button primary'>Test connection &amp; inspect schema</button></div></form>"
+    } else {
+        "<p class='mysql-help'>MySQL is disabled. Configure the server locally and restart it to enable a connection test.</p>"
+    };
+    let body=format!("<div class='integrations'><div class='notice'>{}<span><strong>First step: schema discovery only.</strong> No company rows are read, no data is changed, and the agent cannot query this connection yet. Only explicitly allowlisted table names are inspected.</span></div><section class='panel mysql-panel'><div class='mysql-head'><span class='mini-icon blue'>{}</span><div><h2>MySQL / MariaDB</h2><p>Compatible connection path for a local XAMPP database.</p></div>{status}</div><div class='mysql-steps'><div><b>01</b><span><strong>Start XAMPP</strong><small>Use a test database and a non-root, SELECT-only account.</small></span></div><div><b>02</b><span><strong>Configure locally</strong><small>Set the database connection, table allowlist and access token in server environment variables.</small></span></div><div><b>03</b><span><strong>Inspect the schema</strong><small>Use the local token below; credentials never enter this page.</small></span></div></div>{form}<div class='mysql-help'>See the README for setup, TLS and XAMPP instructions. The hosted preview cannot reach XAMPP running on your computer through 127.0.0.1.</div></section></div>",icon("shield"),icon("data"));
+    layout(
+        "MySQL / XAMPP",
+        "Connect a local legacy database, one safe step at a time.",
+        "/mysql",
+        &body,
+    )
+}
+pub fn mysql_result(result: Result<Metadata, &'static str>) -> String {
+    let body = match result {
+        Ok(meta) => {
+            let columns=meta.columns.iter().map(|c|format!("<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",esc(&c.table),esc(&c.name),esc(&c.kind),esc(&c.nullable))).collect::<String>();
+            let content=if columns.is_empty(){"<div class='empty'>Connected, but no allowed columns were visible. Check the table names and account permissions.</div>".to_string()}else{format!("<div class='table-wrap'><table><thead><tr><th>TABLE</th><th>COLUMN</th><th>TYPE</th><th>NULLABLE</th></tr></thead><tbody>{columns}</tbody></table></div>")};
+            format!("<div class='integrations'><div class='notice'>{}<span>Connection succeeded. Only schema metadata is shown; no table rows were read.</span></div><section class='panel mysql-panel'><div class='mysql-head'><span class='mini-icon green'>{}</span><div><h2>Connection successful</h2><p>Database: {} · {} column(s){} </p></div>{}</div>{content}<div class='form-actions'><a class='button secondary' href='/mysql'>Back to connection</a></div></section></div>",icon("shield"),icon("data"),esc(&meta.database),meta.columns.len(),if meta.truncated{" · first 200 only"}else{""},badge("Connected", "green"))
+        },
+        Err(message) => format!("<div class='panel form-panel'><div class='notice'><span><strong>Connection test failed.</strong> {}</span></div><p class='mysql-help'>No credentials or detailed server errors are shown. Check your local configuration and consult the README.</p><div class='form-actions'><a class='button secondary' href='/mysql'>Back to connection</a></div></div>",esc(message)),
+    };
+    layout(
+        "MySQL connection test",
+        "Inspecting allowlisted schema metadata.",
+        "/mysql",
+        &body,
+    )
+}
+
 pub fn draft_review(to: &str, subject: &str, body: &str) -> String {
     let html=format!("<div class='panel form-panel'><div class='notice'>{}<span>Preview only. Nothing has been sent or saved to Gmail.</span></div><label>TO</label><p>{}</p><label>SUBJECT</label><p>{}</p><label>MESSAGE</label><div class='text-preview'>{}</div><div class='form-actions'><a class='button secondary' href='/integrations'>Back to integrations</a></div></div>",icon("shield"),esc(to),esc(subject),esc(body));
     layout(
@@ -476,7 +564,7 @@ pub fn activity(state: &State) -> String {
     )
 }
 pub fn settings() -> String {
-    let body = r#"<div class="settings-grid"><section class="panel settings-card"><h2>Workspace details</h2><p>Information about your demo company.</p><label>WORKSPACE NAME</label><input class="field" value="ESP4328" readonly><label>LOCATION</label><input class="field" value="Tunis, Tunisia" readonly><label>DEFAULT CURRENCY</label><input class="field" value="TND" readonly></section><section class="panel settings-card"><h2>Demo environment</h2><p>The Rust-rendered preview stores changes unencrypted on the server. The assistant and Gmail connection are simulated. Do not upload sensitive information.</p><div class="setting-row"><span><strong>Demo mode</strong><small>Safe simulated actions</small></span><span class="badge green">Enabled</span></div><div class="setting-row"><span><strong>AI provider</strong><small>Deterministic offline responses</small></span><span class="badge">Offline</span></div><div class="setting-row"><span><strong>Real email sending</strong><small>No messages are sent</small></span><span class="badge">Disabled</span></div><form action="/settings/reset" method="post"><button class="button danger" onclick="return confirm('Reset all local demo data?')">Reset demo data</button></form></section></div>"#;
+    let body = r#"<div class="settings-grid"><section class="panel settings-card"><h2>Workspace details</h2><p>Information about your demo company.</p><label>WORKSPACE NAME</label><input class="field" value="ESP4328" readonly><label>LOCATION</label><input class="field" value="Tunis, Tunisia" readonly><label>DEFAULT CURRENCY</label><input class="field" value="TND" readonly></section><section class="panel settings-card"><h2>Demo environment</h2><p>The Rust-rendered preview stores workspace changes and the SQLite demo database unencrypted on the server. Database queries are read-only; Gmail and workflow runs are simulated. Do not upload sensitive information.</p><div class="setting-row"><span><strong>Demo mode</strong><small>Safe simulated actions</small></span><span class="badge green">Enabled</span></div><div class="setting-row"><span><strong>AI provider</strong><small>Deterministic offline responses</small></span><span class="badge">Offline</span></div><div class="setting-row"><span><strong>Real email sending</strong><small>No messages are sent</small></span><span class="badge">Disabled</span></div><form action="/settings/reset" method="post"><button class="button danger" onclick="return confirm('Reset workspace data? The SQLite database will not be reset.')">Reset workspace data</button></form></section></div>"#;
     layout(
         "Settings",
         "Manage your demo workspace preferences.",
@@ -490,6 +578,35 @@ pub fn error_page(message: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn database_views_report_live_sources() {
+        let path = std::env::temp_dir().join(format!("stackpower-views-{}.db", std::process::id()));
+        let db = Database::initialize(path.clone()).unwrap();
+        let page = database(&db).unwrap();
+        assert!(page.contains("Industrial filter"));
+        assert!(page.contains("joined with customers and products"));
+        let answer = agent("database unpaid orders <script>", &db);
+        assert!(answer.contains("3 commande(s)"));
+        assert!(answer.contains("SQLite: customers"));
+        assert!(!answer.contains("<script>"));
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn mysql_metadata_is_html_escaped() {
+        let page = mysql_result(Ok(Metadata {
+            database: "<company>".into(),
+            columns: vec![crate::mysql::Column {
+                table: "clients".into(),
+                name: "<script>".into(),
+                kind: "varchar(20)".into(),
+                nullable: "YES".into(),
+            }],
+            truncated: false,
+        }));
+        assert!(page.contains("&lt;company&gt;"));
+        assert!(page.contains("&lt;script&gt;"));
+        assert!(!page.contains("<script>"));
+    }
     #[test]
     fn escapes_user_input() {
         let html = memory_form(Some(&Memory {

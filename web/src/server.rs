@@ -1,6 +1,7 @@
 use crate::{
+    database::Database,
     model::{self, Memory, State, Upload, Workflow},
-    views,
+    mysql, views,
 };
 use std::{
     collections::HashMap,
@@ -153,7 +154,7 @@ fn fail(status: &'static str, message: &str) -> Response {
         location: None,
     }
 }
-fn get(path: &str, p: &Params, s: &State) -> Response {
+fn get(path: &str, p: &Params, s: &State, db: &Database) -> Response {
     let q = param(p, "q");
     match path {
         "/" => html(views::dashboard(s)),
@@ -169,7 +170,14 @@ fn get(path: &str, p: &Params, s: &State) -> Response {
             Some(v) => html(v),
             None => fail("404 Not Found", "Data source not found."),
         },
-        "/agent" => html(views::agent(q)),
+        "/database" => match views::database(db) {
+            Ok(page) => html(page),
+            Err(error) => {
+                eprintln!("SQLite demo page failed: {error}");
+                fail("503 Service Unavailable", "The demo database could not be read. Please check the server logs and database file.")
+            }
+        },
+        "/agent" => html(views::agent(q, db)),
         "/forge" => html(views::forge(q)),
         "/workflows" => html(views::workflow_list(s, q)),
         "/workflows/run" => match s.workflows.iter().find(|w| w.id == number(p)) {
@@ -177,6 +185,10 @@ fn get(path: &str, p: &Params, s: &State) -> Response {
             None => fail("404 Not Found", "Workflow not found."),
         },
         "/integrations" => html(views::integrations(s)),
+        "/mysql" => html(views::mysql_setup(
+            mysql::enabled(),
+            mysql::access_configured(),
+        )),
         "/activity" => html(views::activity(s)),
         "/settings" => html(views::settings()),
         "/style.css" => Response {
@@ -405,6 +417,8 @@ fn handle(
     mut stream: TcpStream,
     state: Arc<Mutex<State>>,
     path: Arc<PathBuf>,
+    database: Arc<Database>,
+    port: u16,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
@@ -436,6 +450,8 @@ fn handle(
     let target = parts.next().unwrap_or("").to_owned();
     let mut content_len = 0usize;
     let mut content_type = String::new();
+    let mut request_host = String::new();
+    let mut origin = None;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
@@ -443,6 +459,12 @@ fn handle(
             }
             if k.eq_ignore_ascii_case("content-type") {
                 content_type = v.trim().to_owned()
+            }
+            if k.eq_ignore_ascii_case("host") {
+                request_host = v.trim().to_owned();
+            }
+            if k.eq_ignore_ascii_case("origin") {
+                origin = Some(v.trim().to_owned());
             }
         }
     }
@@ -459,10 +481,44 @@ fn handle(
         }
         data.extend_from_slice(&buffer[..n]);
     }
+    if mysql::enabled() && !local_request_allowed(&request_host, origin.as_deref(), &method, port) {
+        return write_response(
+            &mut stream,
+            fail(
+                "403 Forbidden",
+                "MySQL mode only permits requests from the local browser origin.",
+            ),
+        );
+    }
     let (route, query) = target.split_once('?').unwrap_or((&target, ""));
+    if route == "/mysql/test" && method == "POST" {
+        if !mysql::enabled() {
+            return write_response(&mut stream, fail("403 Forbidden", "MySQL is disabled."));
+        }
+        if !content_type
+            .to_ascii_lowercase()
+            .starts_with("application/x-www-form-urlencoded")
+        {
+            return write_response(
+                &mut stream,
+                fail("400 Bad Request", "Expected a form submission."),
+            );
+        }
+        let form = parse_params(&String::from_utf8_lossy(
+            &data[header_end..header_end + content_len],
+        ));
+        if !mysql::authorized(param(&form, "access_token")) {
+            return write_response(
+                &mut stream,
+                fail("403 Forbidden", "Invalid local access token."),
+            );
+        }
+        let response = html(views::mysql_result(mysql::probe()));
+        return write_response(&mut stream, response);
+    }
     let response = match state.lock() {
         Ok(mut s) => match method.as_str() {
-            "GET" => get(route, &parse_params(query), &s),
+            "GET" => get(route, &parse_params(query), &s, &database),
             "POST" => {
                 let body = &data[header_end..header_end + content_len];
                 let form = if content_type
@@ -512,12 +568,24 @@ fn handle(
     };
     write_response(&mut stream, response)
 }
+fn local_request_allowed(host: &str, origin: Option<&str>, method: &str, port: u16) -> bool {
+    let valid_host = ["127.0.0.1", "localhost"].iter().any(|name| {
+        host.eq_ignore_ascii_case(&format!("{name}:{port}"))
+            || (port == 80 && host.eq_ignore_ascii_case(name))
+    });
+    valid_host
+        && (method != "POST"
+            || origin
+                .map(|value| value.eq_ignore_ascii_case(&format!("http://{host}")))
+                .unwrap_or(true))
+}
 fn write_response(stream: &mut TcpStream, response: Response) -> std::io::Result<()> {
     let location = response
         .location
         .map(|x| format!("Location: {x}\r\n"))
         .unwrap_or_default();
-    write!(stream,"HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors *\r\n{}Connection: close\r\n\r\n{}",response.status,response.content_type,response.body.len(),location,response.body)?;
+    let frame_ancestors = if mysql::enabled() { "'none'" } else { "*" };
+    write!(stream,"HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors {}\r\n{}Connection: close\r\n\r\n{}",response.status,response.content_type,response.body.len(),frame_ancestors,location,response.body)?;
     stream.flush()
 }
 pub fn run() -> std::io::Result<()> {
@@ -529,15 +597,34 @@ pub fn run() -> std::io::Result<()> {
         std::env::var("STACKPOWER_DATA").unwrap_or_else(|_| "../data/stackpower-web.state".into()),
     ));
     let state = Arc::new(Mutex::new(State::load(&path)));
-    let listener = TcpListener::bind(("0.0.0.0", port))?;
-    println!("StackPower Rust web demo listening on http://0.0.0.0:{port}");
+    let db_path = PathBuf::from(
+        std::env::var("STACKPOWER_DEMO_DB").unwrap_or_else(|_| "../data/esp4328-demo.db".into()),
+    );
+    let database =
+        Arc::new(Database::initialize(db_path).map_err(|e| {
+            std::io::Error::other(format!("Demo SQLite initialization failed: {e}"))
+        })?);
+    let bind = std::env::var("WEB_BIND").unwrap_or_else(|_| "0.0.0.0".into());
+    let bind_ip = bind
+        .parse::<std::net::IpAddr>()
+        .map_err(|_| std::io::Error::other("WEB_BIND must be an IP address"))?;
+    if mysql::enabled()
+        && (bind_ip != std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+            || !mysql::access_configured())
+    {
+        return Err(std::io::Error::other("MySQL mode requires WEB_BIND=127.0.0.1 and a local access token of at least 24 characters"));
+    }
+    let listener = TcpListener::bind((bind_ip, port))?;
+    let port = listener.local_addr()?.port();
+    println!("StackPower Rust web demo listening on http://{bind}:{port}");
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
                 let state = Arc::clone(&state);
                 let path = Arc::clone(&path);
+                let database = Arc::clone(&database);
                 thread::spawn(move || {
-                    if let Err(e) = handle(stream, state, path) {
+                    if let Err(e) = handle(stream, state, path, database, port) {
                         eprintln!("Request failed: {e}")
                     }
                 });
@@ -570,6 +657,28 @@ mod tests {
         assert_eq!(param(&form, "name"), "demo.txt");
         assert_eq!(param(&form, "content"), "Hello");
         assert!(parse_multipart(b"\xff", "BOUND").is_err());
+    }
+    #[test]
+    fn mysql_mode_restricts_host_and_origin() {
+        assert!(local_request_allowed(
+            "127.0.0.1:5173",
+            Some("http://127.0.0.1:5173"),
+            "POST",
+            5173
+        ));
+        assert!(local_request_allowed("localhost:5173", None, "GET", 5173));
+        assert!(!local_request_allowed(
+            "attacker.example:5173",
+            None,
+            "GET",
+            5173
+        ));
+        assert!(!local_request_allowed(
+            "localhost:5173",
+            Some("https://evil.example"),
+            "POST",
+            5173
+        ));
     }
     #[test]
     fn memory_rejects_unknown_id() {

@@ -2,6 +2,9 @@ node_modules/
 dist/
 target/
 .env
+.env.*
+!.env.example
+!.env.mysql.example
 *.db
 *.db-shm
 *.db-wal
@@ -12,3 +15,5 @@ data/uploads/*
 *.state
 *.tmp
 .cache/
+.venv/
+__pycache__/
