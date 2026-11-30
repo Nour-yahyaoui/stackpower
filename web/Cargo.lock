@@ -3,5 +3,13 @@
 version = 4
 
 [[package]]
+name = "actix-icons"
+version = "1.0.0"
+source = "git+https://github.com/Nour-yahyaoui/actix-icons?rev=3d457f843f63102f3902c8530155a36c98ae4278#3d457f843f63102f3902c8530155a36c98ae4278"
+
+[[package]]
 name = "stackpower-web"
 version = "0.2.0"
+dependencies = [
+ "actix-icons",
+]

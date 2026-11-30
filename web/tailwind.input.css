@@ -1,3 +1,27 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* Small shell-only rules for the resizable rail and native scrollbars. */
+:root { --sidebar-width: 248px; color-scheme: dark; }
+:root[data-theme="light"] { color-scheme: light; }
+* { scrollbar-width: thin; scrollbar-color: #475569 transparent; }
+:root[data-theme="light"] * { scrollbar-color: #94a3b8 transparent; }
+*::-webkit-scrollbar { width: 7px; height: 7px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { background: #475569; border-radius: 999px; }
+:root[data-theme="light"] *::-webkit-scrollbar-thumb { background: #94a3b8; }
+@media (min-width: 768px) {
+  .app-sidebar { width: var(--sidebar-width); z-index: 40; }
+  .app-main { margin-left: var(--sidebar-width); }
+  [data-sidebar="collapsed"] .app-sidebar { width: 72px; }
+  [data-sidebar="collapsed"] .app-main { margin-left: 72px; }
+  [data-sidebar="collapsed"] .sidebar-label { display: none; }
+  .sidebar-resize { position: absolute; right: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; }
+  .sidebar-resize:hover, .sidebar-resize:focus-visible { background: rgba(79, 240, 255, .3); }
+  [data-sidebar="collapsed"] .sidebar-resize { display: none; }
+}
+@media (forced-colors: active) {
+  * { scrollbar-color: auto; }
+  *::-webkit-scrollbar-thumb { background: CanvasText; }
+}
