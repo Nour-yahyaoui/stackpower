@@ -2,6 +2,7 @@ use crate::{
     database::Database,
     demo::DATASETS,
     model::{self, Memory, State, Workflow, DOCS},
+    model_api::ModelClient,
     mysql::Metadata,
 };
 use std::fmt::Write;
@@ -418,9 +419,9 @@ pub fn database(db: &Database) -> Result<String, String> {
     ))
 }
 
-pub fn agent(question: &str, db: &Database) -> String {
+pub fn agent(question: &str, db: &Database, client: &ModelClient, submitted: bool) -> String {
     let content = if question.trim().is_empty() {
-        format!("<div class='chat-welcome'><div class='welcome-icon'>✦</div><h2>What can I help you find?</h2><p>Ask about the example files or the demo SQLite database. I'll show you where the answer came from.</p><div class='suggestions'>{}</div></div>",["What was the total salary expense in November 2026?","Which products are low in stock?","Database: show unpaid orders","Database: what is total sales?","Database: list customers","Database: which products are low in stock?"].iter().map(|q|format!("<a href='/agent?q={}'>{} ↗</a>",url(q),esc(q))).collect::<String>())
+        format!("<div class='chat-welcome'><div class='welcome-icon'>✦</div><h2>What can I help you find?</h2><p>Try the offline examples below, or submit a question. Database questions use local SQLite.</p><div class='suggestions'>{}</div></div>",["What was the total salary expense in November 2026?","Which products are low in stock?","Database: show unpaid orders","Database: what is total sales?","Database: list customers","Database: which products are low in stock?"].iter().map(|q|format!("<a href='/agent?q={}'>{} ↗</a>",url(q),esc(q))).collect::<String>())
     } else if let Some(result) = db.answer(question) {
         let (text, description, sources) = match result {
             Ok(a) => (
@@ -437,11 +438,34 @@ pub fn agent(question: &str, db: &Database) -> String {
             }
         };
         format!("<div class='message user'><div class='message-avatar'>SB</div><div class='message-content'><strong>You</strong><p>{}</p></div></div><div class='message assistant'><div class='message-avatar'>✦</div><div class='message-content'><strong>StackPower Agent</strong><p>{}</p><details><summary>View database query details</summary><div class='tool-list'><span>◉ {}</span></div></details><div class='source-chips'>{}</div></div></div>",esc(question),esc(&text),esc(&description),sources)
+    } else if submitted && !client.is_offline() {
+        let result = client.answer(question);
+        let (text, label) = match result {
+            Ok(text) => (
+                text,
+                format!("{} response · no company data provided", client.label()),
+            ),
+            Err(error) => (
+                error.to_string(),
+                format!("{} request failed", client.label()),
+            ),
+        };
+        format!("<div class='message user'><div class='message-avatar'>SB</div><div class='message-content'><strong>You</strong><p>{}</p></div></div><div class='message assistant'><div class='message-avatar'>✦</div><div class='message-content'><strong>StackPower Agent</strong><p>{}</p><small>{}</small></div></div>", esc(question), esc(&text), esc(&label))
     } else {
         let a = model::answer(question);
-        format!("<div class='message user'><div class='message-avatar'>SB</div><div class='message-content'><strong>You</strong><p>{}</p></div></div><div class='message assistant'><div class='message-avatar'>✦</div><div class='message-content'><strong>StackPower Agent</strong><p>{}</p><details><summary>View {} simulated tool calls</summary><div class='tool-list'>{}</div></details><div class='source-chips'>{}</div></div></div>",esc(question),esc(&a.text),a.tools.len(),a.tools.iter().map(|t|format!("<span>✓ {}</span>",esc(t))).collect::<String>(),a.sources.iter().map(|s|format!("<a href='/data/source?name={}'>▤ {}</a>",url(s),esc(s))).collect::<String>())
+        format!("<div class='message user'><div class='message-avatar'>SB</div><div class='message-content'><strong>You</strong><p>{}</p></div></div><div class='message assistant'><div class='message-avatar'>✦</div><div class='message-content'><strong>StackPower Agent · Offline demo</strong><p>{}</p><details><summary>View {} simulated tool calls</summary><div class='tool-list'>{}</div></details><div class='source-chips'>{}</div></div></div>",esc(question),esc(&a.text),a.tools.len(),a.tools.iter().map(|t|format!("<span>✓ {}</span>",esc(t))).collect::<String>(),a.sources.iter().map(|s|format!("<a href='/data/source?name={}'>▤ {}</a>",url(s),esc(s))).collect::<String>())
     };
-    let body=format!("<div class='chat-layout'><section class='panel chat-panel'><div class='chat-heading'><span class='mini-icon purple'>✦</span><div><h2>StackPower Agent</h2><p><span class='online-dot'></span> Offline demo assistant · Rule-based answers</p></div>{}</div><div class='chat-body'>{content}</div><form class='chat-input' action='/agent'><input name='q' placeholder='Ask about example files or the database...' required><button aria-label='Send message'>→</button></form><p class='chat-disclaimer'>Demo answers are rule-based, not generated by AI. Always verify important information.</p></section><aside class='chat-aside'><div class='panel info-panel'><span class='mini-icon purple'>{}</span><h3>Grounded in sample data</h3><p>Try the SQLite database with questions starting with “database”. Its queries are real and read-only. Example file tool calls are simulated. Uploaded documents are not searched.</p><a class='text-link' href='/database'>Explore database →</a></div></aside></div>",badge("DEMO","purple"),icon("shield"));
+    let description = if client.is_offline() {
+        "Offline demo assistant · Rule-based answers".to_string()
+    } else {
+        format!("{} model · External requests enabled", client.label())
+    };
+    let disclaimer = if client.is_offline() {
+        "Demo answers are rule-based, not generated by AI. Always verify important information."
+    } else {
+        "Submitting a non-database question sends its text to the configured model service. No workspace data is attached. Model answers may be wrong; always verify them."
+    };
+    let body=format!("<div class='chat-layout'><section class='panel chat-panel'><div class='chat-heading'><span class='mini-icon purple'>✦</span><div><h2>StackPower Agent</h2><p><span class='online-dot'></span> {}</p></div>{}</div><div class='chat-body'>{content}</div><form class='chat-input' action='/agent' method='post'><input name='q' placeholder='Ask a question...' required maxlength='4000'><button aria-label='Send message'>→</button></form><p class='chat-disclaimer'>{}</p></section><aside class='chat-aside'><div class='panel info-panel'><span class='mini-icon purple'>{}</span><h3>About answers</h3><p>Questions containing “database” use fixed read-only SQLite queries. Example links use the offline demo. Model requests do not search company files, uploads, memory or MySQL.</p><a class='text-link' href='/database'>Explore database →</a></div></aside></div>",esc(&description),badge("DEMO","purple"),esc(disclaimer),icon("shield"));
     layout(
         "Agent Chat",
         "Ask questions across your company knowledge.",
@@ -563,13 +587,16 @@ pub fn activity(state: &State) -> String {
         &body,
     )
 }
-pub fn settings() -> String {
-    let body = r#"<div class="settings-grid"><section class="panel settings-card"><h2>Workspace details</h2><p>Information about your demo company.</p><label>WORKSPACE NAME</label><input class="field" value="ESP4328" readonly><label>LOCATION</label><input class="field" value="Tunis, Tunisia" readonly><label>DEFAULT CURRENCY</label><input class="field" value="TND" readonly></section><section class="panel settings-card"><h2>Demo environment</h2><p>The Rust-rendered preview stores workspace changes and the SQLite demo database unencrypted on the server. Database queries are read-only; Gmail and workflow runs are simulated. Do not upload sensitive information.</p><div class="setting-row"><span><strong>Demo mode</strong><small>Safe simulated actions</small></span><span class="badge green">Enabled</span></div><div class="setting-row"><span><strong>AI provider</strong><small>Deterministic offline responses</small></span><span class="badge">Offline</span></div><div class="setting-row"><span><strong>Real email sending</strong><small>No messages are sent</small></span><span class="badge">Disabled</span></div><form action="/settings/reset" method="post"><button class="button danger" onclick="return confirm('Reset workspace data? The SQLite database will not be reset.')">Reset workspace data</button></form></section></div>"#;
+pub fn settings(client: &ModelClient) -> String {
+    let body = format!(
+        r#"<div class="settings-grid"><section class="panel settings-card"><h2>Workspace details</h2><p>Information about your demo company.</p><label>WORKSPACE NAME</label><input class="field" value="ESP4328" readonly><label>LOCATION</label><input class="field" value="Tunis, Tunisia" readonly><label>DEFAULT CURRENCY</label><input class="field" value="TND" readonly></section><section class="panel settings-card"><h2>Demo environment</h2><p>The Rust-rendered preview stores workspace changes and the SQLite demo database unencrypted on the server. Database queries are read-only; Gmail and workflow runs are simulated. Do not upload sensitive information.</p><div class="setting-row"><span><strong>Demo mode</strong><small>Safe simulated actions</small></span><span class="badge green">Enabled</span></div><div class="setting-row"><span><strong>AI provider</strong><small>Configured on the server</small></span><span class="badge">{}</span></div><div class="setting-row"><span><strong>Real email sending</strong><small>No messages are sent</small></span><span class="badge">Disabled</span></div><form action="/settings/reset" method="post"><button class="button danger" onclick="return confirm('Reset workspace data? The SQLite database will not be reset.')">Reset workspace data</button></form></section></div>"#,
+        esc(client.label())
+    );
     layout(
         "Settings",
         "Manage your demo workspace preferences.",
         "/settings",
-        body,
+        &body,
     )
 }
 pub fn error_page(message: &str) -> String {
@@ -585,7 +612,12 @@ mod tests {
         let page = database(&db).unwrap();
         assert!(page.contains("Industrial filter"));
         assert!(page.contains("joined with customers and products"));
-        let answer = agent("database unpaid orders <script>", &db);
+        let answer = agent(
+            "database unpaid orders <script>",
+            &db,
+            &ModelClient::Offline,
+            false,
+        );
         assert!(answer.contains("3 commande(s)"));
         assert!(answer.contains("SQLite: customers"));
         assert!(!answer.contains("<script>"));

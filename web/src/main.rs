@@ -1,6 +1,7 @@
 mod database;
 mod demo;
 mod model;
+mod model_api;
 mod mysql;
 mod server;
 mod views;
