@@ -1,0 +1,14 @@
+node_modules/
+dist/
+target/
+.env
+*.db
+*.db-shm
+*.db-wal
+data/uploads/*
+!data/uploads/.gitkeep
+*.tsbuildinfo
+
+*.state
+*.tmp
+.cache/
