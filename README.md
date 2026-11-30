@@ -49,6 +49,25 @@ Separate unfinished prototype: Actix Web ──> SQLite
 
 Demo state is stored **unencrypted on the server** in `data/stackpower-web.state` by default, not in the browser. Set `STACKPOWER_DATA` to change the state-file path; relative paths are resolved from the process working directory. Settings can reset this state but does not reset the SQLite database, worker data or Gmail credentials. The state is shared by visitors to the running server; it is not multi-tenant. Existing data from the previous React browser-local demo is not automatically migrated.
 
+## Automated tests
+
+GitHub Actions runs on pushes, pull requests and manual dispatches. **Rust and Python tests** checks formatting, runs Rust tests, builds the release web executable, then runs the web and document-worker suites, including the optional MySQL wire fixture and PDF/XLSX parser tests. **Tailwind stylesheet** rebuilds the CSS from the locked npm dependencies and checks that the committed output is current. The workflows use no provider credentials: models and external communications are mocked. They do not test live Gmail, WhatsApp, Groq, Ollama, PaddleOCR-VL, a real MySQL/XAMPP server, or the separate unfinished Actix prototype.
+
+To reproduce the tests locally on Linux, install Rust 1.88.0 with rustfmt, Python 3.11, the SQLite development library, OpenSSL, and Node.js 22, then run from the repository root:
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r .github/requirements-test.txt
+(cd web && cargo fmt --all -- --check && cargo test --locked && cargo build --release --locked)
+export STACKPOWER_WEB_BINARY="$PWD/web/target/release/stackpower-web"
+python -m unittest discover -s web/tests -v
+python -m unittest discover -s worker/tests -v
+(cd web && npm ci --ignore-scripts && npm run build:css && git diff --exit-code -- static/style.css)
+```
+
+The tests use temporary fictional data and local fixtures, not real provider accounts. The stylesheet check compares the generated file with Git's tracked version; commit the rebuilt CSS alongside markup changes.
+
 ## Model provider: Groq now, Ollama later
 
 All model request construction, HTTP sending, response parsing and provider-specific configuration are in **`web/src/model_api.rs`**. The rest of the web app uses the same `ModelClient::answer` interface; to add an incompatible provider, implement it in that file. Groq uses its HTTPS chat-completions API and Ollama uses `/api/chat` (non-streaming). This adapter invokes Python 3's standard library for HTTPS and JSON; no Python packages or extra Rust crates are needed. Set `STACKPOWER_MODEL_PYTHON` to the Python executable path if `python3` is not available (e.g. a full `python.exe` path on Windows).
