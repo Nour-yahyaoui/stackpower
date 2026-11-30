@@ -26,6 +26,7 @@ The pages and HTML forms are rendered in `web/src/views.rs`; `web/src/model.rs` 
 Browser ── HTTP / HTML forms ──> Rust web demo
                                  ├─ Rust-rendered HTML + CSS
                                  ├─ optional model adapter → Groq or Ollama
+                                 ├─ local job client → standalone worker → PaddleOCR-VL + Groq/Ollama
                                  ├─ SQLite demo: customers, products, orders
                                  ├─ optional Python/PyMySQL metadata probe → MySQL / MariaDB
                                  ├─ compiled-in fictional example file data
@@ -37,7 +38,8 @@ Separate unfinished prototype: Actix Web ──> SQLite
 ## Demo capabilities
 
 - Dashboard, Memory Center, Data Center, Agent Chat, Workflow Forge, workflows, integrations, activity log, and settings.
-- Create, edit, delete and search memory entries. Browse example source columns and sample rows. Add UTF-8 `.txt`, `.md` and `.csv` files (maximum 100 KB) or paste their content. Uploaded text can be browsed and removed. XLSX and PDF uploads, spreadsheet parsing, and PDF text extraction are **not** implemented in this Rust frontend.
+- Create, edit, delete and search memory entries. Browse example source columns and sample rows. Add UTF-8 `.txt`, `.md` and `.csv` files (maximum 100 KB) or paste their content. Uploaded text can be browsed and removed. XLSX and PDF processing is available separately via the optional worker, not this original Data Center uploader.
+- The optional standalone document worker queues PDF, image, spreadsheet and text jobs with progress, checkpoints and a suggested classification. It is independent of Agent Chat; see below.
 - The agent returns deterministic, source-labelled answers for payroll, inventory, COD, customer order payments, supplier invoices, contracts, refund policy and company profile from built-in sample records. For questions explicitly mentioning `database`, `sqlite`, `bdd`, or `base de données`, it can also perform real, predefined read-only SQLite queries (examples below). With an optional model enabled, submitted non-database questions go to Groq or Ollama instead; the model receives only the question, not workspace data. Example links still use the offline demo. It does not search arbitrary uploads or changed memory. File-example tool calls remain simulated; database query details are labelled separately.
 - Workflow drafts are rule-based. Review the suggested steps, remove steps, choose a trigger, save, duplicate, archive, and record simulated dry runs. No workflow tools actually execute. Scheduling and webhooks are not implemented; email drafts require a retained human approval step.
 - MySQL / XAMPP is an optional, local-only schema-discovery step, separate from the agent. It inspects only allowlisted table metadata and never reads company rows; see below.
@@ -76,6 +78,61 @@ cargo run
 Only submitting the Agent Chat form sends a non-database question to the configured service. The question and a short system instruction are transmitted, but **no memory, files, SQLite or MySQL data are attached**. Models cannot search company data and can hallucinate; their responses are explicitly labelled and have no claimed sources. Questions with SQLite keywords continue to use fixed local queries; example suggestion links are offline. Requests time out on network operations, are non-streaming and limited in size; an error is shown rather than falling back to a misleading demo answer. Responses are HTML-escaped. No API key is displayed in the app; provider error bodies are not shown. No live Groq or Ollama account/server was available for testing; protocol behavior is tested with local mocks. Run `cargo test` for adapter tests and, after `cargo build --release`, run `STACKPOWER_WEB_BINARY="$PWD/target/release/stackpower-web" python3 -m unittest discover -s tests` from `web` for the end-to-end routing test (plus the existing MySQL tests).
 
 **Privacy and security:** Groq receives your prompt on its servers, subject to its policies; Ollama receives it on the configured server. Do not enter confidential information. This unauthenticated demo is not safe to expose to untrusted users: visitors can trigger paid model calls. Run it locally with `WEB_BIND=127.0.0.1` in a trusted environment; there is no production authentication, CSRF protection, rate limiting or secrets manager.
+
+## Standalone document-processing worker
+
+The separate `worker/` service reads documents in the background while StackPower and Agent Chat continue independently. Its queue, file data, progress, logs and page/sheet checkpoints survive a worker restart. Open **Processing** in the web app to upload a file, monitor steps, inspect extracted units and operation history, and pause, stop, resume, retry or delete jobs. The dashboard updates every four seconds while open. The current implementation runs **one job at a time**. The worker must be started separately; it is not started or stopped by the web app.
+
+### What it does
+
+- PDF pages and PNG/JPEG images are read using the **PaddleOCR-VL 1.5** document model. Each PDF page is rendered and processed separately. XLSX is read by `openpyxl`, and UTF-8 TXT, Markdown and CSV are read as text. Paddle is not used for text or spreadsheet files.
+- A separately configured **Ollama or Groq** model suggests one category and a short summary from the **first 12,000 extracted characters**, not necessarily the whole document. It can be wrong, miss later information or be influenced by document content. Treat the result as a suggestion, not an authorization or sensitivity decision. Review extracted content and categories yourself.
+- Progress is completed units divided by total units **plus one classification step**, not an estimate of time. A page may take a long time without changing the percentage. Pause and stop are cooperative: they take effect **after the current page/sheet/classification call**, not immediately. Resume restarts from completed checkpoints; an interrupted, uncheckpointed unit is repeated. Failed jobs keep completed units and can be resumed after fixing the cause.
+- Results stay in the worker's separate store and are **not yet searched by Agent Chat** or copied into the Data Center. Agent Chat and its Groq/Ollama configuration are unchanged. The Processing page lists the 50 most recent jobs; the history view shows the latest 500 events. Deleting an inactive job removes its original file and ledger records (not guaranteed secure erasure).
+
+### Local setup
+
+The worker needs Python 3 and an independently running Ollama server or Groq credentials. The document model and its dependencies are substantial and may download model weights on first use. PaddleOCR-VL 1.5, PyMuPDF and openpyxl require compatible platform/Python versions; consult [PaddleOCR installation and model instructions](https://www.paddleocr.ai/latest/en/version3.x/pipeline_usage/PaddleOCR-VL.html) and check dependency licenses before deployment. CPU inference can be slow; GPU setup depends on your system. **This demo has not been tested with a live PaddleOCR-VL installation, Ollama server or Groq account.**
+
+From the repository root, install a platform-appropriate PaddlePaddle build first, then the worker packages. For example, for a compatible CPU/Python environment on Linux/macOS:
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install paddlepaddle
+python -m pip install -r worker/requirements.txt
+```
+
+On Windows use `py -3 -m venv .venv`, activate `.venv\Scripts\Activate.ps1`, and follow Paddle's platform-specific installation instructions. Even text-only jobs need a classification service; PDF/images additionally need Paddle and PyMuPDF. If a dependency or model is missing, jobs fail visibly and may be resumed after setup.
+
+Generate a private token with `python -c 'import secrets; print(secrets.token_urlsafe(32))'`. In **terminal 1**, set it without putting it in shell history, then start the worker:
+
+```sh
+# Paste the generated token privately when prompted.
+read -rs STACKPOWER_WORKER_TOKEN; export STACKPOWER_WORKER_TOKEN
+export WORKER_CLASSIFIER=ollama
+export WORKER_OLLAMA_URL=http://127.0.0.1:11434
+export WORKER_OLLAMA_MODEL=qwen3:4b  # install/pull this model in Ollama first
+.venv/bin/python worker/service.py
+```
+
+In **terminal 2**, set the **same token**, then start the Rust app:
+
+```sh
+read -rs STACKPOWER_WORKER_TOKEN; export STACKPOWER_WORKER_TOKEN
+export WEB_BIND=127.0.0.1
+cd web && cargo run
+```
+
+Then open `http://127.0.0.1:5173/processing`. PowerShell users can set `$env:STACKPOWER_WORKER_TOKEN = Read-Host 'Worker token'` in both terminals, set the other variables with `$env:NAME = 'value'`, and run `.venv\Scripts\python.exe worker\service.py` from the repository root. Do not share the token in chat or commit it. The worker listens only on `127.0.0.1:8788`, requires the shared token and rejects browser Origin requests. For a different port, start it with `--port 8789` and set `STACKPOWER_WORKER_PORT=8789` for the web app. The worker and web app currently need to run on the same machine; Ollama may be elsewhere if its URL is reachable **from the worker**. A hosted preview's loopback is not your computer.
+
+To use Groq instead, set **in terminal 1** `WORKER_CLASSIFIER=groq` and `GROQ_API_KEY` securely before starting the worker. Optionally set `WORKER_GROQ_MODEL` (default `llama-3.3-70b-versatile`). This is independent of `STACKPOWER_MODEL_PROVIDER`, which controls Agent Chat. **Groq receives the extracted excerpt** and may charge for calls. Ollama receives it at `WORKER_OLLAMA_URL`; plain HTTP on a LAN is unencrypted. No document content is sent to Groq unless the worker is explicitly configured for Groq.
+
+**Safety and storage:** This is an unauthenticated demo, not a secure document service. Run both services locally in a trusted environment; never upload real personal, confidential or business data. The web server exposes job controls and results to its visitors. Original files and extracted text are stored unencrypted under `data/worker/` (ignored by Git); set `STACKPOWER_WORKER_DATA` **for the worker** to change that path. Settings reset does not remove worker data. Limits: one file per job, 10 MiB per file, 100 pages/sheets/text units, PDF pages up to 3,000 points per side, images up to 20 megapixels, and XLSX up to 1,000 rows × 100 columns per sheet and 50 MB expanded. Formula results are read as saved values; formulas and macros are not executed. This is not a sandbox or malware scanner. Treat uploaded documents as untrusted.
+
+The worker's protocol is local and reusable: `/api/jobs` provides a JSON job snapshot, `/api/jobs/{id}/units/{index}` returns a checkpoint, `POST /api/jobs?name=...` accepts a raw file, and `POST /api/jobs/{id}/{pause|resume|stop|delete}` controls jobs. Requests require `X-Worker-Token` and the local Host header. `worker/brain.py` isolates the document and classification model adapters; `processor.py` defines the document mission, while `store.py` owns the queue and checkpoints. New missions can reuse these components but are not implemented yet.
+
+Run `python -m unittest discover -s worker/tests` for worker tests. To include the full web/worker routing test, build the Rust app and set `STACKPOWER_WEB_BINARY` to its absolute executable path before running the same command. Model calls in tests use mocks; the PDF and XLSX parser tests need PyMuPDF and openpyxl.
 
 ## SQLite demo database
 
@@ -188,4 +245,4 @@ Example prototype workflow JSON:
 
 ## Limitations and security
 
-The web server has no authentication, CSRF protection, tenant isolation, encryption, or production-grade HTTP hardening. The demonstration state is shared and persisted as plain text. It must not be exposed to untrusted users. No arbitrary code, user-generated SQL, LLM-generated SQL, or real email is executed by the demo. Further work is needed to integrate the Actix backend, support durable SQLite-backed workflows and file indexing, add PDF/OCR, test live model integrations and connect Gmail OAuth, implement execution and approvals, and provide production security, scheduling and audit logging. Potential future integrations include PostgreSQL/pgvector, Odoo, WooCommerce, WhatsApp Business, and additional local or hosted models.
+The web server has no authentication, CSRF protection, tenant isolation, encryption, or production-grade HTTP hardening. The demonstration state is shared and persisted as plain text. It must not be exposed to untrusted users. No arbitrary code, user-generated SQL, LLM-generated SQL, or real email is executed by the demo. Further work is needed to integrate the Actix backend, support durable SQLite-backed workflows and file indexing, test live document/model integrations, build file search, connect Gmail OAuth, implement execution and approvals, and provide production security, scheduling and audit logging. Potential future integrations include PostgreSQL/pgvector, Odoo, WooCommerce, WhatsApp Business, and additional local or hosted models.

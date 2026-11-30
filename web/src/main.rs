@@ -5,6 +5,7 @@ mod model_api;
 mod mysql;
 mod server;
 mod views;
+mod worker;
 
 fn main() -> std::io::Result<()> {
     server::run()
