@@ -1,0 +1,41 @@
+name: Tailwind stylesheet
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stylesheet:
+    name: Verify generated stylesheet
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install locked build dependencies
+        run: npm ci --ignore-scripts
+      - name: Rebuild Tailwind CSS
+        run: npm run build:css
+      - name: Check committed CSS is up to date
+        run: |
+          git diff --exit-code -- static/style.css || {
+            echo 'Generated CSS is out of date. Run npm ci && npm run build:css in web/ and commit static/style.css.' >&2
+            exit 1
+          }

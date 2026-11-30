@@ -1,0 +1,6 @@
+# Lightweight CI dependencies; models and provider services are mocked.
+PyMuPDF==1.26.7
+openpyxl==3.1.5
+Pillow==11.3.0
+PyMySQL[rsa]==1.2.4
+mysql-mimic==2.6.4
