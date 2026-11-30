@@ -13,14 +13,14 @@ cd web
 cargo run
 ```
 
-Open `http://localhost:5173`. Set `WEB_PORT` to change the port. The server binds to `0.0.0.0` so remote preview environments can access it; run it only in a trusted environment. No Node.js, npm, React, JavaScript build process, or external Rust packages are required for this demo. The executable dynamically links the system SQLite library; Windows requires a compatible SQLite library and linker setup. The optional model and communications connectors need Python 3 (standard library only); the optional MySQL feature needs Python 3 and PyMySQL (see below).
+Open `http://localhost:5173`. Set `WEB_PORT` to change the port. The server binds to `0.0.0.0` so remote preview environments can access it; run it only in a trusted environment. No Node.js, npm, React, JavaScript build process, or external Rust packages are required to run this demo; the compiled Tailwind stylesheet is included. The executable dynamically links the system SQLite library; Windows requires a compatible SQLite library and linker setup. The optional model and communications connectors need Python 3 (standard library only); the optional MySQL feature needs Python 3 and PyMySQL (see below).
 
 ```sh
 cargo test
 cargo build --release
 ```
 
-The pages and HTML forms are rendered in `web/src/views.rs`; `web/src/model.rs` holds demo state and deterministic answers; `web/src/model_api.rs` is the single external model request/response adapter; `web/src/database.rs` initializes and queries SQLite; `web/src/server.rs` is the small standard-library HTTP server; `web/src/demo.rs` contains compiled-in example records; and `web/static/style.css` contains styling. The server embeds its CSS in the executable.
+The pages and HTML forms are rendered in `web/src/views.rs`; `web/src/model.rs` holds demo state and deterministic answers; `web/src/model_api.rs` is the single external model request/response adapter; `web/src/database.rs` initializes and queries SQLite; `web/src/server.rs` is the small standard-library HTTP server; `web/src/demo.rs` contains compiled-in example records; and `web/static/style.css` contains styling. The server embeds its compiled Tailwind CSS in the executable. To rebuild the stylesheet after editing Rust markup, install Node.js and run `cd web && npm ci && npm run build:css`. Tailwind is a development-only build tool; no CDN or component library is used at runtime.
 
 ```text
 Browser ── HTTP / HTML forms ──> Rust web demo
@@ -38,7 +38,7 @@ Separate unfinished prototype: Actix Web ──> SQLite
 
 ## Demo capabilities
 
-- Dashboard, Memory Center, Data Center, Agent Chat, Workflow Forge, workflows, integrations, activity log, and settings.
+- Mission-control dashboard, Memory Center, Data Center, Agent Chat, Workflow Forge, workflows, integrations, activity log, and settings. The interface distinguishes supported controls from future capabilities; live mission telemetry, token/cost tracking, autonomous workflow execution, and a global approvals queue are not implemented.
 - Create, edit, delete and search memory entries. Browse example source columns and sample rows. Add UTF-8 `.txt`, `.md` and `.csv` files (maximum 100 KB) or paste their content. Uploaded text can be browsed and removed. XLSX and PDF processing is available separately via the optional worker, not this original Data Center uploader.
 - The optional standalone document worker queues PDF, image, spreadsheet and text jobs with progress, checkpoints and a suggested classification. It is independent of Agent Chat; see below.
 - The agent returns deterministic, source-labelled answers for payroll, inventory, COD, customer order payments, supplier invoices, contracts, refund policy and company profile from built-in sample records. For questions explicitly mentioning `database`, `sqlite`, `bdd`, or `base de données`, it can also perform real, predefined read-only SQLite queries (examples below). With an optional model enabled, submitted non-database questions go to Groq or Ollama instead; the model receives only the question, not workspace data. Example links still use the offline demo. It does not search arbitrary uploads or changed memory. File-example tool calls remain simulated; database query details are labelled separately.
