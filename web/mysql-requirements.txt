@@ -1,0 +1,2 @@
+# Optional MySQL/MariaDB metadata probe. Not needed for the SQLite demo.
+PyMySQL[rsa]==1.2.4

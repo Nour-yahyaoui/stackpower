@@ -1,5 +1,7 @@
+mod database;
 mod demo;
 mod model;
+mod mysql;
 mod server;
 mod views;
 

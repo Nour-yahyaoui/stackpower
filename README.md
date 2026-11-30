@@ -6,26 +6,28 @@
 
 ## Run the Rust-rendered demo
 
-Install a current stable [Rust toolchain](https://www.rust-lang.org/tools/install), then:
+Install a current stable [Rust toolchain](https://www.rust-lang.org/tools/install) and the SQLite 3 shared library (on Linux, `libsqlite3.so.0`; on macOS, `libsqlite3`), then:
 
 ```sh
 cd web
 cargo run
 ```
 
-Open `http://localhost:5173`. Set `WEB_PORT` to change the port. The server binds to `0.0.0.0` so remote preview environments can access it; run it only in a trusted environment. No Node.js, npm, React, JavaScript build process, or external Rust packages are required for this demo.
+Open `http://localhost:5173`. Set `WEB_PORT` to change the port. The server binds to `0.0.0.0` so remote preview environments can access it; run it only in a trusted environment. No Node.js, npm, React, JavaScript build process, or external Rust packages are required for this demo. The executable dynamically links the system SQLite library; Windows requires a compatible SQLite library and linker setup. The optional MySQL feature additionally needs Python 3 and PyMySQL (see below).
 
 ```sh
 cargo test
 cargo build --release
 ```
 
-The pages and HTML forms are rendered in `web/src/views.rs`; `web/src/model.rs` holds demo state and deterministic answers; `web/src/server.rs` is the small standard-library HTTP server; `web/src/demo.rs` contains compiled-in example records; and `web/static/style.css` contains styling. The server embeds its CSS in the executable.
+The pages and HTML forms are rendered in `web/src/views.rs`; `web/src/model.rs` holds demo state and deterministic answers; `web/src/database.rs` initializes and queries SQLite; `web/src/server.rs` is the small standard-library HTTP server; `web/src/demo.rs` contains compiled-in example records; and `web/static/style.css` contains styling. The server embeds its CSS in the executable.
 
 ```text
 Browser ── HTTP / HTML forms ──> Rust web demo
                                  ├─ Rust-rendered HTML + CSS
-                                 ├─ compiled-in fictional example data
+                                 ├─ SQLite demo: customers, products, orders
+                                 ├─ optional Python/PyMySQL metadata probe → MySQL / MariaDB
+                                 ├─ compiled-in fictional example file data
                                  └─ local demo state file
 
 Separate unfinished prototype: Actix Web ──> SQLite
@@ -35,12 +37,93 @@ Separate unfinished prototype: Actix Web ──> SQLite
 
 - Dashboard, Memory Center, Data Center, Agent Chat, Workflow Forge, workflows, integrations, activity log, and settings.
 - Create, edit, delete and search memory entries. Browse example source columns and sample rows. Add UTF-8 `.txt`, `.md` and `.csv` files (maximum 100 KB) or paste their content. Uploaded text can be browsed and removed. XLSX and PDF uploads, spreadsheet parsing, and PDF text extraction are **not** implemented in this Rust frontend.
-- The agent returns deterministic, source-labelled example answers for payroll, inventory, COD, customer order payments, supplier invoices, contracts, refund policy and company profile. It uses the built-in sample records, does not search arbitrary user uploads or changed memory, and does not use an LLM. Tool calls shown are simulated.
+- The agent returns deterministic, source-labelled answers for payroll, inventory, COD, customer order payments, supplier invoices, contracts, refund policy and company profile from built-in sample records. For questions explicitly mentioning `database`, `sqlite`, `bdd`, or `base de données`, it can also perform real, predefined read-only SQLite queries (examples below). It does not search arbitrary uploads or changed memory and does not use an LLM. File-example tool calls remain simulated; database query details are labelled separately.
 - Workflow drafts are rule-based. Review the suggested steps, remove steps, choose a trigger, save, duplicate, archive, and record simulated dry runs. No workflow tools actually execute. Scheduling and webhooks are not implemented; email drafts require a retained human approval step.
+- MySQL / XAMPP is an optional, local-only schema-discovery step, separate from the agent. It inspects only allowlisted table metadata and never reads company rows; see below.
 - Gmail connection is simulated. Email composition displays a preview only: no Google account is accessed, no Gmail draft is created, and no email is sent.
 - Ten fictional XLSX files and three Markdown documents are included in [`data/demo/esp4328/`](data/demo/esp4328/README.md). The demo uses the corresponding example records compiled into Rust; it does not parse the XLSX files at startup.
 
-Demo state is stored **unencrypted on the server** in `data/stackpower-web.state` by default, not in the browser. Set `STACKPOWER_DATA` to change the state-file path; relative paths are resolved from the process working directory. Settings can reset this state. The state is shared by visitors to the running server; it is not multi-tenant. Existing data from the previous React browser-local demo is not automatically migrated.
+Demo state is stored **unencrypted on the server** in `data/stackpower-web.state` by default, not in the browser. Set `STACKPOWER_DATA` to change the state-file path; relative paths are resolved from the process working directory. Settings can reset this state but does not reset the SQLite database. The state is shared by visitors to the running server; it is not multi-tenant. Existing data from the previous React browser-local demo is not automatically migrated.
+
+## SQLite demo database
+
+On first startup, the web server creates `data/esp4328-demo.db` with three related tables and fictional records:
+
+| Table | Initial rows | Fields |
+|---|---:|---|
+| `customers` | 4 | `id`, `name`, `city` |
+| `products` | 4 | `id`, `name`, `unit_price_millimes`, `stock`, `reorder_level` |
+| `orders` | 6 | `id`, customer/product foreign keys, `quantity`, `total_millimes`, `payment_status`, `order_date` |
+
+Amounts are stored as integer millimes (1,000 millimes = 1 TND); each order's total is a snapshot. The **Demo Database** page reads the tables live, displaying up to 100 rows per table; the orders view joins customer and product names. The initial order total is **353.000 TND**, including paid and unpaid orders. The database is independent of the example XLSX files and the unfinished Actix prototype.
+
+Try these in Agent Chat:
+
+- `Database: list customers`
+- `Database: show unpaid orders`
+- `Database: what is total sales?`
+- `Database: which products are low in stock?`
+- `Database: list orders`
+
+These route to fixed SQL queries opened read-only; user input is never interpreted as SQL. This is keyword matching, not an LLM or general natural-language querying. Lists display up to 100 results. Existing sample-file questions without a database keyword continue to use the old deterministic examples. Answers give table links and show a description of the real database query.
+
+Set `STACKPOWER_DEMO_DB` to use a different file path (relative paths are resolved from the process working directory). Initialization seeds only an empty unversioned database, and refuses an unrecognized nonempty one. Restarting preserves existing rows; **Settings → Reset workspace data does not reset SQLite**. To restore the seed, stop the server, remove the demo database file, and restart it. The database is unencrypted, ignored by Git, and not suitable for real sensitive data.
+
+`cargo test` checks table counts, foreign keys, idempotent initialization, live query results after changing a record, missing databases, and refusal to seed an unrelated database. SQLite is accessed through a small internal wrapper around its system C API; the app never accepts raw user SQL.
+
+## Optional MySQL / MariaDB connection (XAMPP)
+
+This is a **first integration step**, not production connectivity. It tests a MySQL/MariaDB login and displays column names, types and nullability for explicitly allowlisted tables. It does **not** read business rows, modify data, expose raw SQL, or connect the agent to MySQL yet. Metadata can itself be sensitive: use only a fictional test database. MySQL runs wherever your Rust app runs; the hosted preview's `127.0.0.1` is the preview server, **not** your computer. To use XAMPP on your own machine, run StackPower locally on that same machine. Do not expose your XAMPP database to the Internet to make a preview work.
+
+The Rust application remains the main application. This optional connector uses a small Python subprocess and the maintained PyMySQL driver; MySQL credentials are read from server environment variables, never from browser forms, command-line arguments, or Git. To avoid exposing schema metadata from the unauthenticated demo server, enabling the connector requires **`WEB_BIND=127.0.0.1`** and a separate random local access token. MySQL mode checks the Host and POST Origin; it cannot be used through the hosted preview. The local token is entered in the local page, not the MySQL password. There is no production authentication, rate limiting, tenant isolation or secrets manager.
+
+### Local XAMPP test
+
+1. Start MySQL in the XAMPP Control Panel. In phpMyAdmin, optionally run [`web/examples/xampp-demo.sql`](web/examples/xampp-demo.sql) to create a **new fictional test database**. It deliberately fails if `stackpower_xampp_demo` already exists; do not run the remaining statements against an existing database. Never point this demo at an important company database.
+2. Using an administrator locally, create a dedicated **non-root** test account with a strong password and SELECT permissions **only on the approved tables**. For the sample database, the SQL pattern below is an example; replace the password locally and never share it in chat or commit it. Account host matching (`localhost` versus `127.0.0.1`) depends on your XAMPP/MySQL configuration.
+
+   ```sql
+   CREATE USER 'stackpower_reader'@'localhost' IDENTIFIED BY 'choose-a-strong-local-test-password';
+   GRANT SELECT ON stackpower_xampp_demo.clients TO 'stackpower_reader'@'localhost';
+   GRANT SELECT ON stackpower_xampp_demo.produits TO 'stackpower_reader'@'localhost';
+   GRANT SELECT ON stackpower_xampp_demo.commandes TO 'stackpower_reader'@'localhost';
+   ```
+
+3. Install Python 3 and the optional driver. From the `web` directory, on Windows PowerShell:
+
+   ```powershell
+   py -3 -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r mysql-requirements.txt
+   $env:STACKPOWER_MYSQL_PYTHON = (Resolve-Path .\.venv\Scripts\python.exe).Path
+   ```
+
+   On Linux/macOS use `python3 -m venv .venv`, `.venv/bin/python -m pip install -r mysql-requirements.txt` and `export STACKPOWER_MYSQL_PYTHON="$PWD/.venv/bin/python"`. No MySQL server or PyMySQL is needed for the SQLite-only demo.
+4. Set the variables **in the terminal that launches StackPower**. For example, on PowerShell:
+
+   ```powershell
+   $env:WEB_BIND = '127.0.0.1'
+   $env:STACKPOWER_MYSQL_ENABLED = '1'
+   $env:STACKPOWER_MYSQL_HOST = '127.0.0.1'
+   $env:STACKPOWER_MYSQL_PORT = '3306'
+   $env:STACKPOWER_MYSQL_USER = 'stackpower_reader'
+   $securePassword = Read-Host 'MySQL password' -AsSecureString
+   $env:STACKPOWER_MYSQL_PASSWORD = [System.Net.NetworkCredential]::new('', $securePassword).Password
+   $env:STACKPOWER_MYSQL_DATABASE = 'stackpower_xampp_demo'
+   $env:STACKPOWER_MYSQL_TABLES = 'clients,produits,commandes'
+   $env:STACKPOWER_MYSQL_CHARSET = 'utf8mb4'
+   $env:STACKPOWER_MYSQL_ACCESS_TOKEN = & $env:STACKPOWER_MYSQL_PYTHON -c 'import secrets; print(secrets.token_urlsafe(32))'
+   Write-Host "Local page token (do not share): $env:STACKPOWER_MYSQL_ACCESS_TOKEN"
+   cargo run
+   ```
+
+   On Linux/macOS, set equivalent `export` variables; use `read -rs STACKPOWER_MYSQL_PASSWORD; export STACKPOWER_MYSQL_PASSWORD` to avoid displaying the password. The example variable list is in `web/.env.mysql.example`; **the app does not automatically load `.env` files**. `STACKPOWER_MYSQL_TABLES` is a comma-separated allowlist of up to 20 ASCII identifiers (`letters`, `digits`, `_`, starting with a letter or `_`). Schema names are sent as query parameters. Supported legacy connection character sets: `utf8mb4`, `utf8`, `latin1`, `cp1256`.
+5. Open `http://127.0.0.1:5173/mysql` on the same computer. Enter the local access token printed in your terminal and select **Test connection**. Only up to 200 metadata columns are displayed. Keep the token private and never send it in chat.
+
+For a non-loopback MySQL hostname or IP, `STACKPOWER_MYSQL_CA` must be the path to a trusted CA certificate and the certificate must match that host. TLS is verified and plaintext downgrade is rejected before authentication. The only hosts permitted without TLS are literal `127.0.0.1` and `::1`; `localhost` is treated as a hostname and requires TLS. For an old server without TLS, prefer a professionally configured authenticated SSH tunnel terminating at local loopback rather than exposing MySQL. Even with TLS, this demo is **not safe for production data**.
+
+On Windows, the Rust app also needs an SQLite import library and DLL to compile and run. For example, install `sqlite3:x64-windows` using vcpkg, add its `installed\x64-windows\bin` to `PATH`, and add its `installed\x64-windows\lib` via `RUSTFLAGS=-L native=...`. Windows/XAMPP setup has not been tested in this environment; the local connector was exercised against a MySQL-protocol test fixture, not an actual XAMPP installation.
+
+Run `cargo test` in `web` for Rust tests and `python -m unittest discover -s tests` for bridge tests. Optional wire-protocol fixture tests require `mysql-mimic` and PyMySQL; they are skipped if unavailable. The connector intentionally does not infer arbitrary legacy schemas or run user/LLM-generated SQL. Later integration requires explicit schema mapping, authorization, data classification, auditing, safe query plans, network controls, and testing against each legacy system.
 
 ## Experimental Actix backend
 
@@ -73,4 +156,4 @@ Example prototype workflow JSON:
 
 ## Limitations and security
 
-The web server has no authentication, CSRF protection, tenant isolation, encryption, or production-grade HTTP hardening. The demonstration state is shared and persisted as plain text. It must not be exposed to untrusted users. No arbitrary code, LLM-generated SQL, or real email is executed by the demo. Further work is needed to integrate the Actix backend, support durable SQLite-backed workflows and file indexing, add PDF/OCR, test and connect Groq/Gmail OAuth, implement execution and approvals, and provide production security, scheduling and audit logging. Potential future integrations include PostgreSQL/pgvector, Odoo, WooCommerce, WhatsApp Business, and local Qwen/Ollama.
+The web server has no authentication, CSRF protection, tenant isolation, encryption, or production-grade HTTP hardening. The demonstration state is shared and persisted as plain text. It must not be exposed to untrusted users. No arbitrary code, user-generated SQL, LLM-generated SQL, or real email is executed by the demo. Further work is needed to integrate the Actix backend, support durable SQLite-backed workflows and file indexing, add PDF/OCR, test and connect Groq/Gmail OAuth, implement execution and approvals, and provide production security, scheduling and audit logging. Potential future integrations include PostgreSQL/pgvector, Odoo, WooCommerce, WhatsApp Business, and local Qwen/Ollama.
