@@ -226,7 +226,7 @@ fn fail(status: &'static str, message: &str) -> Response {
 fn get(path: &str, p: &Params, s: &State, db: &Database, client: &ModelClient) -> Response {
     let q = param(p, "q");
     match path {
-        "/" => html(views::dashboard(s)),
+        "/" => html(views::dashboard(s, client)),
         "/memory" => html(views::memory_list(s, q)),
         "/memory/new" => html(views::memory_form(None)),
         "/memory/edit" => match s.memory.iter().find(|m| m.id == number(p)) {
@@ -890,7 +890,7 @@ pub fn run() -> std::io::Result<()> {
         Arc::new(Database::initialize(db_path).map_err(|e| {
             std::io::Error::other(format!("Demo SQLite initialization failed: {e}"))
         })?);
-    let bind = std::env::var("WEB_BIND").unwrap_or_else(|_| "0.0.0.0".into());
+    let bind = std::env::var("WEB_BIND").unwrap_or_else(|_| "127.0.0.1".into());
     let bind_ip = bind
         .parse::<std::net::IpAddr>()
         .map_err(|_| std::io::Error::other("WEB_BIND must be an IP address"))?;

@@ -13,14 +13,14 @@ cd web
 cargo run
 ```
 
-Open `http://localhost:5173`. Set `WEB_PORT` to change the port. The server binds to `0.0.0.0` so remote preview environments can access it; run it only in a trusted environment. No Node.js, npm, React, JavaScript build process, or external Rust packages are required to run this demo; the compiled Tailwind stylesheet is included. The executable dynamically links the system SQLite library; Windows requires a compatible SQLite library and linker setup. The optional model and communications connectors need Python 3 (standard library only); the optional MySQL feature needs Python 3 and PyMySQL (see below).
+Open `http://localhost:5173`. Set `WEB_PORT` to change the port. The server binds to `127.0.0.1` by default for local single-user use without a login. To expose a temporary hosted preview, set `WEB_BIND=0.0.0.0`, but only in a trusted environment; the server has no authentication. No Node.js, npm, React, or JavaScript build process is required to run the app; the compiled Tailwind stylesheet is included. The Rust build uses the `actix-icons` crate pinned to its 1.0.0 Git revision; Cargo downloads it on the first build. The executable dynamically links the system SQLite library; Windows requires a compatible SQLite library and linker setup. The optional model and communications connectors need Python 3 (standard library only); the optional MySQL feature needs Python 3 and PyMySQL (see below).
 
 ```sh
 cargo test
 cargo build --release
 ```
 
-The pages and HTML forms are rendered in `web/src/views.rs`; `web/src/model.rs` holds demo state and deterministic answers; `web/src/model_api.rs` is the single external model request/response adapter; `web/src/database.rs` initializes and queries SQLite; `web/src/server.rs` is the small standard-library HTTP server; `web/src/demo.rs` contains compiled-in example records; and `web/static/style.css` contains styling. The server embeds its compiled Tailwind CSS in the executable. To rebuild the stylesheet after editing Rust markup, install Node.js and run `cd web && npm ci && npm run build:css`. Tailwind is a development-only build tool; no CDN or component library is used at runtime.
+The pages and HTML forms are rendered in `web/src/views.rs`; `web/src/model.rs` holds demo state and deterministic answers; `web/src/model_api.rs` is the single external model request/response adapter; `web/src/database.rs` initializes and queries SQLite; `web/src/server.rs` is the small standard-library HTTP server; `web/src/demo.rs` contains compiled-in example records; and `web/static/style.css` contains styling. The server embeds its compiled Tailwind CSS in the executable. To rebuild the stylesheet after editing Rust markup, install Node.js and run `cd web && npm ci && npm run build:css`. Tailwind is a development-only build tool. Icons are rendered server-side from `actix-icons`, so no CDN or client icon library is required at runtime. Use the header buttons to switch light/dark themes and collapse or expand navigation; drag the sidebar edge or use the arrow keys on its resize handle. These preferences are stored in the browser.
 
 ```text
 Browser ── HTTP / HTML forms ──> Rust web demo

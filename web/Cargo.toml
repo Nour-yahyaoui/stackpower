@@ -4,3 +4,4 @@ version = "0.2.0"
 edition = "2021"
 
 [dependencies]
+actix-icons = { git = "https://github.com/Nour-yahyaoui/actix-icons", rev = "3d457f843f63102f3902c8530155a36c98ae4278" }
