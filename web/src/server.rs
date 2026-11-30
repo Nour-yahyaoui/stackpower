@@ -1,0 +1,580 @@
+use crate::{
+    model::{self, Memory, State, Upload, Workflow},
+    views,
+};
+use std::{
+    collections::HashMap,
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
+const MAX_REQUEST: usize = 256 * 1024;
+const STYLE: &str = include_str!("../static/style.css");
+type Params = HashMap<String, Vec<String>>;
+fn decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(h) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(n) = u8::from_str_radix(h, 16) {
+                    out.push(n);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1
+        } else {
+            out.push(bytes[i]);
+            i += 1
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+fn parse_params(s: &str) -> Params {
+    let mut p = Params::new();
+    for pair in s.split('&').filter(|x| !x.is_empty()) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        p.entry(decode(key)).or_default().push(decode(value));
+    }
+    p
+}
+fn param<'a>(p: &'a Params, key: &str) -> &'a str {
+    p.get(key)
+        .and_then(|v| v.first())
+        .map(String::as_str)
+        .unwrap_or("")
+}
+
+fn parse_multipart(body: &[u8], boundary: &str) -> Result<Params, &'static str> {
+    if boundary.is_empty()
+        || boundary.len() > 70
+        || !boundary
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"'()+_,-./:=?".contains(&b))
+    {
+        return Err("Invalid upload boundary.");
+    }
+    let body = std::str::from_utf8(body).map_err(|_| "Only UTF-8 text files are supported.")?;
+    let marker = format!("--{boundary}");
+    if !body.starts_with(&marker) || !body.contains(&format!("\r\n{marker}--")) {
+        return Err("Invalid multipart upload.");
+    }
+    let mut params = Params::new();
+    for part in body.split(&marker).skip(1) {
+        if part.starts_with("--") {
+            break;
+        }
+        let part = part
+            .strip_prefix("\r\n")
+            .ok_or("Invalid multipart upload.")?;
+        let (headers, content) = part
+            .split_once("\r\n\r\n")
+            .ok_or("Invalid upload headers.")?;
+        let content = content
+            .strip_suffix("\r\n")
+            .ok_or("Invalid multipart upload.")?;
+        let disposition = headers
+            .lines()
+            .find(|line| {
+                line.to_ascii_lowercase()
+                    .starts_with("content-disposition:")
+            })
+            .ok_or("Missing upload disposition.")?;
+        let mut field = "";
+        let mut filename = None;
+        for item in disposition.split(';').skip(1).map(str::trim) {
+            if let Some(v) = item
+                .strip_prefix("name=\"")
+                .and_then(|v| v.strip_suffix('"'))
+            {
+                field = v
+            }
+            if let Some(v) = item
+                .strip_prefix("filename=\"")
+                .and_then(|v| v.strip_suffix('"'))
+            {
+                filename = Some(v)
+            }
+        }
+        if field == "file" {
+            let name = filename.ok_or("Missing filename.")?;
+            if name.is_empty() {
+                return Err("Choose a file to upload.");
+            }
+            params.insert("name".into(), vec![name.into()]);
+            params.insert("content".into(), vec![content.into()]);
+        }
+    }
+    if !params.contains_key("name") {
+        return Err("Choose a file to upload.");
+    }
+    Ok(params)
+}
+
+fn number(p: &Params) -> u64 {
+    param(p, "id").parse().unwrap_or(0)
+}
+struct Response {
+    status: &'static str,
+    content_type: &'static str,
+    body: String,
+    location: Option<String>,
+}
+fn html(body: String) -> Response {
+    Response {
+        status: "200 OK",
+        content_type: "text/html; charset=utf-8",
+        body,
+        location: None,
+    }
+}
+fn redirect(path: &str) -> Response {
+    Response {
+        status: "303 See Other",
+        content_type: "text/plain; charset=utf-8",
+        body: String::new(),
+        location: Some(path.into()),
+    }
+}
+fn fail(status: &'static str, message: &str) -> Response {
+    Response {
+        status,
+        content_type: "text/html; charset=utf-8",
+        body: views::error_page(message),
+        location: None,
+    }
+}
+fn get(path: &str, p: &Params, s: &State) -> Response {
+    let q = param(p, "q");
+    match path {
+        "/" => html(views::dashboard(s)),
+        "/memory" => html(views::memory_list(s, q)),
+        "/memory/new" => html(views::memory_form(None)),
+        "/memory/edit" => match s.memory.iter().find(|m| m.id == number(p)) {
+            Some(m) => html(views::memory_form(Some(m))),
+            None => fail("404 Not Found", "Memory item not found."),
+        },
+        "/data" => html(views::data_list(s, q)),
+        "/data/add" => html(views::data_add()),
+        "/data/source" => match views::source_detail(s, param(p, "name")) {
+            Some(v) => html(v),
+            None => fail("404 Not Found", "Data source not found."),
+        },
+        "/agent" => html(views::agent(q)),
+        "/forge" => html(views::forge(q)),
+        "/workflows" => html(views::workflow_list(s, q)),
+        "/workflows/run" => match s.workflows.iter().find(|w| w.id == number(p)) {
+            Some(w) => html(views::workflow_run(w)),
+            None => fail("404 Not Found", "Workflow not found."),
+        },
+        "/integrations" => html(views::integrations(s)),
+        "/activity" => html(views::activity(s)),
+        "/settings" => html(views::settings()),
+        "/style.css" => Response {
+            status: "200 OK",
+            content_type: "text/css; charset=utf-8",
+            body: STYLE.into(),
+            location: None,
+        },
+        _ => fail("404 Not Found", "Page not found."),
+    }
+}
+fn update(path: &str, p: &Params, s: &mut State) -> Result<Response, &'static str> {
+    match path {
+        "/memory/save" => {
+            let id = number(p);
+            let title = param(p, "title").trim();
+            let content = param(p, "content").trim();
+            let kind = param(p, "kind");
+            let importance = param(p, "importance");
+            if title.is_empty()
+                || content.is_empty()
+                || title.len() > 160
+                || content.len() > 4000
+                || ![
+                    "company",
+                    "person",
+                    "decision",
+                    "note",
+                    "event",
+                    "preference",
+                    "relationship",
+                ]
+                .contains(&kind)
+                || !["low", "medium", "high"].contains(&importance)
+            {
+                return Err("Invalid memory fields.");
+            };
+            let id = if id == 0 {
+                s.id()
+            } else if s.memory.iter().any(|m| m.id == id) {
+                id
+            } else {
+                return Err("Memory item not found.");
+            };
+            let m = Memory {
+                id,
+                kind: kind.into(),
+                title: title.into(),
+                content: content.into(),
+                tags: param(p, "tags").into(),
+                importance: importance.into(),
+            };
+            s.memory.retain(|x| x.id != id);
+            s.memory.insert(0, m);
+            s.event("Memory saved", title);
+            Ok(redirect("/memory"))
+        }
+        "/memory/delete" => {
+            let id = number(p);
+            let Some(m) = s.memory.iter().find(|m| m.id == id).cloned() else {
+                return Err("Memory item not found.");
+            };
+            s.memory.retain(|m| m.id != id);
+            s.event("Memory deleted", &m.title);
+            Ok(redirect("/memory"))
+        }
+        "/data/add" => {
+            let name = param(p, "name").trim();
+            let content = param(p, "content");
+            if name.is_empty()
+                || name.len() > 100
+                || name.contains(['/', '\\'])
+                || ![".txt", ".md", ".csv"]
+                    .iter()
+                    .any(|e| name.to_lowercase().ends_with(e))
+                || content.trim().is_empty()
+                || content.len() > 100_000
+            {
+                return Err(
+                    "Use a valid .txt, .md or .csv file name and non-empty content (up to 100 KB).",
+                );
+            };
+            if model::dataset(name).is_some()
+                || model::DOCS.iter().any(|(n, _, _)| *n == name)
+                || s.uploads.iter().any(|u| u.name == name)
+            {
+                return Err("A source with that name already exists.");
+            };
+            let id = s.id();
+            s.uploads.insert(
+                0,
+                Upload {
+                    id,
+                    name: name.into(),
+                    content: content.into(),
+                },
+            );
+            s.event("Data source added", name);
+            Ok(redirect("/data"))
+        }
+        "/data/delete" => {
+            let id = number(p);
+            let Some(u) = s.uploads.iter().find(|u| u.id == id).cloned() else {
+                return Err("Data source not found.");
+            };
+            s.uploads.retain(|u| u.id != id);
+            s.event("Data source deleted", &u.name);
+            Ok(redirect("/data"))
+        }
+        "/workflows/save" => {
+            let name = param(p, "name").trim();
+            let description = param(p, "description").trim();
+            let trigger = param(p, "trigger");
+            let steps = p.get("step").cloned().unwrap_or_default();
+            let allowed = [
+                "memory.search",
+                "data.search_sources",
+                "data.read_excel",
+                "data.read_document",
+                "data.calculate",
+                "report.create_markdown",
+                "report.create_csv",
+                "email.draft",
+                "human.approve",
+            ];
+            if name.is_empty()
+                || name.len() > 200
+                || description.len() > 4000
+                || !["Manual", "Schedule (not enabled)", "Webhook (not enabled)"].contains(&trigger)
+                || steps.is_empty()
+                || steps.iter().any(|step| !allowed.contains(&step.as_str()))
+            {
+                return Err("Invalid workflow name, trigger or steps.");
+            };
+            if steps.iter().any(|x| x == "email.draft")
+                && !steps.iter().any(|x| x == "human.approve")
+            {
+                return Err("Keep the approval step when preparing an email draft.");
+            };
+            let id = s.id();
+            s.workflows.insert(
+                0,
+                Workflow {
+                    id,
+                    name: name.into(),
+                    description: description.into(),
+                    trigger: trigger.into(),
+                    steps,
+                    status: "Draft".into(),
+                    last_run: "Never".into(),
+                },
+            );
+            s.event("Workflow saved", name);
+            Ok(redirect("/workflows"))
+        }
+        "/workflows/duplicate" => {
+            let Some(mut w) = s.workflows.iter().find(|w| w.id == number(p)).cloned() else {
+                return Err("Workflow not found.");
+            };
+            w.id = s.id();
+            w.name.push_str(" (copy)");
+            w.status = "Draft".into();
+            w.last_run = "Never".into();
+            s.event("Workflow duplicated", &w.name);
+            s.workflows.insert(0, w);
+            Ok(redirect("/workflows"))
+        }
+        "/workflows/archive" => {
+            let Some(w) = s.workflows.iter_mut().find(|w| w.id == number(p)) else {
+                return Err("Workflow not found.");
+            };
+            w.status = if w.status == "Archived" {
+                "Draft"
+            } else {
+                "Archived"
+            }
+            .into();
+            let name = w.name.clone();
+            s.event("Workflow status changed", &name);
+            Ok(redirect("/workflows"))
+        }
+        "/workflows/run" => {
+            let Some(w) = s.workflows.iter_mut().find(|w| w.id == number(p)) else {
+                return Err("Workflow not found.");
+            };
+            w.last_run = "Just now".into();
+            let name = w.name.clone();
+            s.event("Workflow dry run recorded", &name);
+            Ok(redirect("/workflows"))
+        }
+        "/integrations/toggle" => {
+            s.connected = !s.connected;
+            s.event(
+                if s.connected {
+                    "Simulated Gmail connection enabled"
+                } else {
+                    "Simulated Gmail connection disabled"
+                },
+                "Demo mode only",
+            );
+            Ok(redirect("/integrations"))
+        }
+        "/integrations/draft" => {
+            let to = param(p, "to").trim();
+            let subject = param(p, "subject").trim();
+            let body = param(p, "body").trim();
+            if to.is_empty()
+                || subject.is_empty()
+                || body.is_empty()
+                || subject.len() > 200
+                || body.len() > 10000
+            {
+                return Err("Recipient, subject and message are required.");
+            };
+            s.event("Email draft previewed", subject);
+            Ok(html(views::draft_review(to, subject, body)))
+        }
+        "/settings/reset" => {
+            *s = State::default();
+            Ok(redirect("/"))
+        }
+        _ => Err("Action not found."),
+    }
+}
+fn handle(
+    mut stream: TcpStream,
+    state: Arc<Mutex<State>>,
+    path: Arc<PathBuf>,
+) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let mut data = Vec::new();
+    let mut buffer = [0u8; 4096];
+    let header_end = loop {
+        let n = stream.read(&mut buffer)?;
+        if n == 0 {
+            return Ok(());
+        }
+        data.extend_from_slice(&buffer[..n]);
+        if data.len() > MAX_REQUEST {
+            return write_response(
+                &mut stream,
+                fail("413 Payload Too Large", "Request too large."),
+            );
+        }
+        if let Some(i) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+    };
+    let Ok(header) = std::str::from_utf8(&data[..header_end]) else {
+        return write_response(&mut stream, fail("400 Bad Request", "Invalid request."));
+    };
+    let mut lines = header.split("\r\n");
+    let first = lines.next().unwrap_or("");
+    let mut parts = first.split_whitespace();
+    let method = parts.next().unwrap_or("").to_owned();
+    let target = parts.next().unwrap_or("").to_owned();
+    let mut content_len = 0usize;
+    let mut content_type = String::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case("content-length") {
+                content_len = v.trim().parse().unwrap_or(MAX_REQUEST + 1)
+            }
+            if k.eq_ignore_ascii_case("content-type") {
+                content_type = v.trim().to_owned()
+            }
+        }
+    }
+    if header_end + content_len > MAX_REQUEST {
+        return write_response(
+            &mut stream,
+            fail("413 Payload Too Large", "Request too large."),
+        );
+    }
+    while data.len() < header_end + content_len {
+        let n = stream.read(&mut buffer)?;
+        if n == 0 {
+            return Ok(());
+        }
+        data.extend_from_slice(&buffer[..n]);
+    }
+    let (route, query) = target.split_once('?').unwrap_or((&target, ""));
+    let response = match state.lock() {
+        Ok(mut s) => match method.as_str() {
+            "GET" => get(route, &parse_params(query), &s),
+            "POST" => {
+                let body = &data[header_end..header_end + content_len];
+                let form = if content_type
+                    .to_ascii_lowercase()
+                    .starts_with("application/x-www-form-urlencoded")
+                {
+                    Ok(parse_params(&String::from_utf8_lossy(body)))
+                } else if route == "/data/add"
+                    && content_type
+                        .to_ascii_lowercase()
+                        .starts_with("multipart/form-data;")
+                {
+                    let boundary = content_type
+                        .split(';')
+                        .skip(1)
+                        .map(str::trim)
+                        .find_map(|x| x.strip_prefix("boundary="))
+                        .unwrap_or("")
+                        .trim_matches('"');
+                    parse_multipart(body, boundary)
+                } else {
+                    Err("Expected a supported form submission.")
+                };
+                match form {
+                    Ok(form) => {
+                        let mut next = s.clone();
+                        match update(route, &form, &mut next) {
+                            Ok(response) => match next.save(&path) {
+                                Ok(()) => {
+                                    *s = next;
+                                    response
+                                }
+                                Err(_) => fail(
+                                    "500 Internal Server Error",
+                                    "Could not save the demo data. No changes were applied.",
+                                ),
+                            },
+                            Err(message) => fail("400 Bad Request", message),
+                        }
+                    }
+                    Err(message) => fail("400 Bad Request", message),
+                }
+            }
+            _ => fail("405 Method Not Allowed", "Method not allowed."),
+        },
+        Err(_) => fail("500 Internal Server Error", "Workspace unavailable."),
+    };
+    write_response(&mut stream, response)
+}
+fn write_response(stream: &mut TcpStream, response: Response) -> std::io::Result<()> {
+    let location = response
+        .location
+        .map(|x| format!("Location: {x}\r\n"))
+        .unwrap_or_default();
+    write!(stream,"HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors *\r\n{}Connection: close\r\n\r\n{}",response.status,response.content_type,response.body.len(),location,response.body)?;
+    stream.flush()
+}
+pub fn run() -> std::io::Result<()> {
+    let port = std::env::var("WEB_PORT")
+        .ok()
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(5173);
+    let path = Arc::new(PathBuf::from(
+        std::env::var("STACKPOWER_DATA").unwrap_or_else(|_| "../data/stackpower-web.state".into()),
+    ));
+    let state = Arc::new(Mutex::new(State::load(&path)));
+    let listener = TcpListener::bind(("0.0.0.0", port))?;
+    println!("StackPower Rust web demo listening on http://0.0.0.0:{port}");
+    for stream in listener.incoming() {
+        match stream {
+            Ok(stream) => {
+                let state = Arc::clone(&state);
+                let path = Arc::clone(&path);
+                thread::spawn(move || {
+                    if let Err(e) = handle(stream, state, path) {
+                        eprintln!("Request failed: {e}")
+                    }
+                });
+            }
+            Err(e) => eprintln!("Connection failed: {e}"),
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn form_decode_handles_unicode_and_repeated_steps() {
+        let p = parse_params("q=Salut+%C3%A9t%C3%A9&step=a&step=b");
+        assert_eq!(param(&p, "q"), "Salut été");
+        assert_eq!(p["step"], vec!["a", "b"])
+    }
+    #[test]
+    fn workflows_are_restricted_and_email_requires_approval() {
+        let mut s = State::default();
+        let p = parse_params("name=x&description=x&trigger=Manual&step=email.draft");
+        assert!(update("/workflows/save", &p, &mut s).is_err());
+        let p = parse_params("name=x&description=x&trigger=Manual&step=evil.shell");
+        assert!(update("/workflows/save", &p, &mut s).is_err());
+    }
+    #[test]
+    fn accepts_text_multipart_and_rejects_binary() {
+        let form=parse_multipart(b"--BOUND\r\nContent-Disposition: form-data; name=\"file\"; filename=\"demo.txt\"\r\nContent-Type: text/plain\r\n\r\nHello\r\n--BOUND--\r\n","BOUND").unwrap();
+        assert_eq!(param(&form, "name"), "demo.txt");
+        assert_eq!(param(&form, "content"), "Hello");
+        assert!(parse_multipart(b"\xff", "BOUND").is_err());
+    }
+    #[test]
+    fn memory_rejects_unknown_id() {
+        let mut s = State::default();
+        let p = parse_params("id=999&title=x&content=y&kind=note&importance=medium");
+        assert!(update("/memory/save", &p, &mut s).is_err());
+    }
+}

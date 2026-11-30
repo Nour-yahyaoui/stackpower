@@ -1,0 +1,506 @@
+use crate::{
+    demo::DATASETS,
+    model::{self, Memory, State, Workflow, DOCS},
+};
+use std::fmt::Write;
+
+pub fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+pub fn url(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+fn icon(name: &str) -> String {
+    let path=match name {
+ "dashboard"=>"<rect x='3' y='3' width='7' height='9' rx='1'/><rect x='14' y='3' width='7' height='5' rx='1'/><rect x='14' y='12' width='7' height='9' rx='1'/><rect x='3' y='16' width='7' height='5' rx='1'/>",
+ "memory"=>"<path d='M12 7v14M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z'/>",
+ "data"=>"<ellipse cx='12' cy='5' rx='9' ry='3'/><path d='M3 5v14c0 4 18 4 18 0V5M3 12c0 4 18 4 18 0'/>",
+ "agent"=>"<path d='m12 3 1.8 5.5L19 10l-5.2 1.5L12 17l-1.8-5.5L5 10l5.2-1.5zM19 15l.7 2.3L22 18l-2.3.7L19 21l-.7-2.3L16 18l2.3-.7z'/>",
+ "workflow"=>"<circle cx='6' cy='4' r='2'/><circle cx='18' cy='20' r='2'/><circle cx='6' cy='20' r='2'/><path d='M6 6v12M18 18v-4a4 4 0 0 0-4-4H6'/>",
+ "integration"=>"<rect x='3' y='5' width='18' height='14' rx='2'/><path d='m3 7 9 6 9-6'/>",
+ "activity"=>"<path d='M3 12h4l3-8 4 16 3-8h4'/>",
+ "settings"=>"<circle cx='12' cy='12' r='3'/><circle cx='12' cy='12' r='9'/>",
+ "file"=>"<path d='M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h8'/>",
+ "arrow"=>"<path d='M5 12h14M12 5l7 7-7 7'/>",
+ "shield"=>"<path d='M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11zM9 12l2 2 4-4'/>",
+ _=>"<path d='M12 5v14M5 12h14'/>",
+ };
+    format!("<svg width='17' height='17' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'>{path}</svg>")
+}
+fn nav_link(path: &str, name: &str, ico: &str, current: &str) -> String {
+    format!(
+        "<a href='{path}' class='nav-item {}'>{}<span>{name}</span>{}</a>",
+        if current == path { "active" } else { "" },
+        icon(ico),
+        if path == "/agent" {
+            "<span class='new-label'>DEMO</span>"
+        } else {
+            ""
+        }
+    )
+}
+fn section(label: &str, links: &[(&str, &str, &str)], current: &str) -> String {
+    let items = links
+        .iter()
+        .map(|(p, n, i)| nav_link(p, n, i, current))
+        .collect::<String>();
+    format!("<div class='nav-group'><div class='nav-label'>{label}</div>{items}</div>")
+}
+pub fn layout(title: &str, subtitle: &str, current: &str, body: &str) -> String {
+    let nav = format!(
+        "{}{}{}",
+        section(
+            "WORKSPACE",
+            &[
+                ("/", "Dashboard", "dashboard"),
+                ("/memory", "Memory Center", "memory"),
+                ("/data", "Data Center", "data"),
+                ("/agent", "Agent Chat", "agent")
+            ],
+            current
+        ),
+        section(
+            "AUTOMATION",
+            &[
+                ("/forge", "Workflow Forge", "agent"),
+                ("/workflows", "Workflows", "workflow")
+            ],
+            current
+        ),
+        section(
+            "MANAGE",
+            &[
+                ("/integrations", "Integrations", "integration"),
+                ("/activity", "Activity Log", "activity"),
+                ("/settings", "Settings", "settings")
+            ],
+            current
+        )
+    );
+    format!(
+        r##"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0b0d13"><title>{title} · StackPower</title><link rel="stylesheet" href="/style.css"></head><body><div class="app-shell"><aside class="sidebar"><div class="brand"><div class="brand-mark"><span></span><span></span><span></span></div><div><strong>stack<span>power</span></strong><small>YOUR WORK, CONNECTED</small></div></div><div class="workspace"><div class="workspace-logo">E</div><div><strong>ESP4328</strong><small>Demo workspace</small></div></div><div class="nav-scroll">{nav}</div><div class="side-bottom"><div class="demo-card"><div class="demo-icon">✦</div><strong>Exploring StackPower?</strong><p>You're in a safe demo workspace. Make yourself at home.</p><a href="/settings">About this demo →</a></div><div class="profile"><div class="avatar">SB</div><div><strong>Sara Ben Salah</strong><small>Workspace owner</small></div></div></div></aside><div class="main-wrap"><header class="topbar"><details class="mobile-menu"><summary aria-label="Open navigation">☰</summary><nav>{nav}</nav></details><div class="breadcrumb"><span>Workspace</span><span>›</span><strong>{title}</strong></div><div class="top-actions"><div class="top-demo"><span></span> DEMO MODE</div><div class="top-avatar">SB</div></div></header><main class="content"><div class="page-heading"><div><div class="eyebrow"><span class="eyebrow-dot"></span> ESP4328 WORKSPACE</div><h1>{title}</h1><p>{subtitle}</p></div></div>{body}<footer><span>© 2026 StackPower <span class="footer-divider">·</span> Built for better work.</span><span><span class="online-dot"></span> Demo workspace · v0.2.0</span></footer></main></div></div></body></html>"##
+    )
+}
+fn badge(value: &str, tone: &str) -> String {
+    format!("<span class='badge {tone}'>{}</span>", esc(value))
+}
+fn stats(icon_name: &str, color: &str, label: &str, n: usize, detail: &str, href: &str) -> String {
+    format!("<a href='{href}' class='stat-card'><div class='stat-top'><span class='mini-icon {color}'>{}</span>↗</div><span class='stat-label'>{label}</span><div class='stat-number'>{n:02}</div><div class='stat-detail'><span></span>{detail}</div></a>",icon(icon_name))
+}
+fn quick(icon_name: &str, color: &str, title: &str, detail: &str, href: &str) -> String {
+    format!("<a class='quick-card' href='{href}'><span class='mini-icon {color}'>{}</span><span><strong>{title}</strong><small>{detail}</small></span>↗</a>",icon(icon_name))
+}
+fn source_row(name: &str, category: &str, rows: usize, sensitivity: &str) -> String {
+    format!("<tr><td><a class='file-cell' href='/data/source?name={}'><span class='file-icon {}'>{}</span><div><strong>{}</strong><small>{rows} rows / sections · {sensitivity}</small></div></a></td><td>{}</td><td><span class='status'><span></span> Available</span></td><td class='muted-cell'>Demo data</td><td>›</td></tr>",url(name),if name.ends_with(".xlsx"){"sheet"}else{"doc"},icon("file"),esc(name),badge(category,"gray"))
+}
+fn source_table(state: &State, filter: &str, limit: usize) -> String {
+    let q = filter.to_lowercase();
+    let mut rows = String::new();
+    let mut count = 0;
+    for d in DATASETS {
+        if !format!("{} {}", d.name, model::category(d.name))
+            .to_lowercase()
+            .contains(&q)
+        {
+            continue;
+        }
+        rows += &source_row(
+            d.name,
+            model::category(d.name),
+            d.rows.len(),
+            if d.name.contains("salary") || d.name.contains("payroll") {
+                "Confidential"
+            } else {
+                "Internal"
+            },
+        );
+        count += 1;
+        if count >= limit {
+            return rows;
+        }
+    }
+    for (name, cat, _) in DOCS {
+        if !format!("{name} {cat}").to_lowercase().contains(&q) {
+            continue;
+        }
+        rows += &source_row(name, cat, 1, "Internal");
+        count += 1;
+        if count >= limit {
+            return rows;
+        }
+    }
+    for u in &state.uploads {
+        if !format!("{} {}", u.name, u.content)
+            .to_lowercase()
+            .contains(&q)
+        {
+            continue;
+        }
+        rows += &source_row(&u.name, "Other", u.content.lines().count(), "Local");
+        count += 1;
+        if count >= limit {
+            break;
+        }
+    }
+    rows
+}
+fn table(state: &State, q: &str, limit: usize) -> String {
+    format!("<div class='table-wrap'><table><thead><tr><th>NAME</th><th>CATEGORY</th><th>STATUS</th><th>UPDATED</th><th></th></tr></thead><tbody>{}</tbody></table></div>",source_table(state,q,limit))
+}
+fn timeline(state: &State, limit: usize) -> String {
+    if state.events.is_empty() {
+        return "<div class='empty'>No activity yet. Actions in this workspace will appear here.</div>".into();
+    }
+    let mut out = String::from("<div class='timeline'>");
+    for e in state.events.iter().take(limit) {
+        let _=write!(out,"<div class='timeline-item'><div class='timeline-icon purple'>{}</div><div><strong>{}</strong><p>{}</p><small>Demo activity</small></div></div>",icon("activity"),esc(&e.title),esc(&e.detail));
+    }
+    out += "</div>";
+    out
+}
+pub fn dashboard(state: &State) -> String {
+    let hero = r#"<section class="hero"><div class="hero-copy"><div class="hero-tag">✦ YOUR INTELLIGENT WORKSPACE</div><h2>Everything your company<br><span>knows, in one place.</span></h2><p>Turn your knowledge into clarity. Ask questions, find insights, and sketch your next workflow.</p><div class="hero-actions"><a class="button white" href="/agent">Ask StackPower →</a><a class="button hero-link" href="/forge">Explore workflows ↗</a></div></div><div class="hero-art" aria-hidden="true"><div class="orbit orbit-one"></div><div class="orbit orbit-two"></div><div class="orbit orbit-three"></div><div class="art-core"><div class="art-core-inner">✦</div></div><div class="art-node node-a">◇</div><div class="art-node node-b">▤</div><div class="art-node node-c">⌘</div><div class="art-spark spark-a">✦</div></div><div class="hero-index">01 / 03</div></section>"#;
+    let cards = format!(
+        "{}{}{}{}",
+        stats(
+            "memory",
+            "purple",
+            "Memory items",
+            state.memory.len(),
+            "Company knowledge",
+            "/memory"
+        ),
+        stats(
+            "data",
+            "blue",
+            "Data sources",
+            DATASETS.len() + DOCS.len() + state.uploads.len(),
+            "Files in your workspace",
+            "/data"
+        ),
+        stats(
+            "workflow",
+            "orange",
+            "Workflows",
+            state.workflows.len(),
+            "Ready to review",
+            "/workflows"
+        ),
+        stats(
+            "shield",
+            "green",
+            "Pending approvals",
+            0,
+            "You're all caught up",
+            "/activity"
+        )
+    );
+    let quicks = format!(
+        "{}{}{}{}",
+        quick(
+            "agent",
+            "purple",
+            "Ask your agent",
+            "Get answers from your data",
+            "/agent"
+        ),
+        quick(
+            "data",
+            "blue",
+            "Add a document",
+            "Add to your Data Center",
+            "/data/add"
+        ),
+        quick(
+            "workflow",
+            "orange",
+            "Create a workflow",
+            "Turn an idea into action",
+            "/forge"
+        ),
+        quick(
+            "integration",
+            "green",
+            "Connect Gmail",
+            "Bring your tools together",
+            "/integrations"
+        )
+    );
+    let body=format!("{hero}<div class='section-title'><div><h2>Workspace overview</h2><p>A little snapshot of everything in your workspace.</p></div><span class='live-label'><span></span> DEMO MODE</span></div><div class='stat-grid'>{cards}</div><div class='dashboard-grid'><section class='panel'><div class='panel-head'><div><h2>Data sources</h2><p>Your company knowledge, all together.</p></div><a class='text-link' href='/data'>View all →</a></div>{}<a class='panel-footer' href='/data/add'>＋ Add a data source</a></section><section class='panel'><div class='panel-head'><div><h2>Recent activity</h2><p>What's been happening lately.</p></div><a class='text-link' href='/activity'>View all →</a></div>{}</section></div><div class='section-title'><div><h2>Quick actions</h2><p>Pick up right where you left off.</p></div></div><div class='quick-grid'>{quicks}</div>",table(state,"",5),timeline(state,4));
+    layout(
+        "Good morning, Sara",
+        "Here's what's happening across your workspace today.",
+        "/",
+        &body,
+    )
+}
+pub fn memory_list(state: &State, q: &str) -> String {
+    let list=state.memory.iter().filter(|m|format!("{} {} {} {}",m.title,m.content,m.kind,m.tags).to_lowercase().contains(&q.to_lowercase())).map(|m|format!("<article class='memory-card'><div class='card-top'><span class='mini-icon purple'>{}</span>{}</div><div class='memory-type'>{}</div><h3>{}</h3><p>{}</p><div class='memory-bottom'><div>{}</div><a class='subtle-btn' href='/memory/edit?id={}'>Edit ↗</a></div></article>",icon("memory"),badge(&format!("{} priority",m.importance),"gray"),esc(&m.kind),esc(&m.title),esc(&m.content),m.tags.split(',').filter(|t|!t.trim().is_empty()).map(|t|badge(t.trim(),"gray")).collect::<String>(),m.id)).collect::<String>();
+    let body=format!("<form class='toolbar' method='get'><div class='search-box'><input name='q' placeholder='Search company memory...' value='{}'></div><button class='button secondary'>Search</button><a class='button primary' href='/memory/new'>＋ Add memory</a></form><div class='memory-grid'>{}</div>",esc(q),if list.is_empty(){"<div class='empty'>No matching memory items.</div>"}else{&list});
+    layout(
+        "Memory Center",
+        "The knowledge that makes your company unique.",
+        "/memory",
+        &body,
+    )
+}
+pub fn memory_form(m: Option<&Memory>) -> String {
+    let new = Memory {
+        id: 0,
+        kind: "note".into(),
+        title: String::new(),
+        content: String::new(),
+        tags: String::new(),
+        importance: "medium".into(),
+    };
+    let m = m.unwrap_or(&new);
+    let types = [
+        "company",
+        "person",
+        "decision",
+        "note",
+        "event",
+        "preference",
+        "relationship",
+    ]
+    .iter()
+    .map(|t| {
+        format!(
+            "<option {}>{t}</option>",
+            if m.kind == *t { "selected" } else { "" }
+        )
+    })
+    .collect::<String>();
+    let priorities = ["low", "medium", "high"]
+        .iter()
+        .map(|t| {
+            format!(
+                "<option {}>{t}</option>",
+                if m.importance == *t { "selected" } else { "" }
+            )
+        })
+        .collect::<String>();
+    let delete = if m.id > 0 {
+        format!("<form action='/memory/delete' method='post'><input type='hidden' name='id' value='{}'><button class='button danger'>Delete memory</button></form>",m.id)
+    } else {
+        String::new()
+    };
+    let body=format!("<div class='panel form-panel'><form action='/memory/save' method='post'><input type='hidden' name='id' value='{}'><label>TITLE</label><input class='field' name='title' required maxlength='160' value='{}'><label>TYPE</label><select class='field' name='kind'>{types}</select><label>CONTENT</label><textarea class='field' name='content' required maxlength='4000'>{}</textarea><label>TAGS (COMMA SEPARATED)</label><input class='field' name='tags' value='{}'><label>IMPORTANCE</label><select class='field' name='importance'>{priorities}</select><div class='form-actions'><a href='/memory' class='button secondary'>Cancel</a><button class='button primary'>Save memory</button></div></form>{delete}</div>",m.id,esc(&m.title),esc(&m.content),esc(&m.tags));
+    layout(
+        if m.id == 0 {
+            "Add memory"
+        } else {
+            "Edit memory"
+        },
+        "Store the details that matter to your company.",
+        "/memory",
+        &body,
+    )
+}
+pub fn data_list(state: &State, q: &str) -> String {
+    let body=format!("<form class='toolbar'><div class='search-box'><input name='q' placeholder='Search your data sources...' value='{}'></div><button class='button secondary'>Search</button><a class='button primary' href='/data/add'>＋ Add source</a></form><a class='upload-zone' href='/data/add'><div class='upload-icon'>↑</div><div><strong>Add a text, Markdown or CSV source</strong><p>Upload or paste demo content to store it locally on the server. XLSX and PDF uploads are not yet supported.</p></div>↗</a><div class='section-title'><div><h2>Your data sources</h2><p>Click a source to explore its contents.</p></div></div><section class='panel'>{}</section>",esc(q),table(state,q,usize::MAX));
+    layout(
+        "Data Center",
+        "All your company knowledge, organized in one place.",
+        "/data",
+        &body,
+    )
+}
+pub fn data_add() -> String {
+    layout(
+        "Add a data source",
+        "Add a small, fictional text, Markdown or CSV document.",
+        "/data",
+        r#"<div class="panel form-panel"><div class="notice">Demo only: content is stored unencrypted on this server. Do not use real or confidential data. Excel and PDF upload are not yet supported.</div><form action="/data/add" method="post"><label>FILE NAME (.txt, .md, .csv)</label><input class="field" name="name" required maxlength="100" placeholder="notes.md"><label>DOCUMENT CONTENT</label><textarea class="field" name="content" required maxlength="100000" placeholder="Paste document content here..."></textarea><div class="form-actions"><a class="button secondary" href="/data">Cancel</a><button class="button primary">Add source</button></div></form><div class="upload-separator">OR UPLOAD A FILE</div><form action="/data/add" method="post" enctype="multipart/form-data"><input type="file" name="file" accept=".txt,.md,.csv" required><div class="form-actions"><button class="button secondary">Upload source</button></div></form></div>"#,
+    )
+}
+pub fn source_detail(state: &State, name: &str) -> Option<String> {
+    let mut content = String::new();
+    let summary;
+    let mut delete = String::new();
+    if let Some(d) = model::dataset(name) {
+        summary = format!(
+            "{} · {} rows · {}",
+            model::category(name),
+            d.rows.len(),
+            if name.contains("salary") || name.contains("payroll") {
+                "Confidential"
+            } else {
+                "Internal"
+            }
+        );
+        content += "<label>DETECTED COLUMNS</label><div class='source-chips'>";
+        for col in d.columns {
+            content += &format!("<span>{}</span>", esc(col));
+        }
+        content += "</div><label>SAMPLE ROWS</label><div class='sample-table'><table><thead><tr>";
+        for c in d.columns {
+            content += &format!("<th>{}</th>", esc(c));
+        }
+        content += "</tr></thead><tbody>";
+        for row in d.rows.iter().take(5) {
+            content += "<tr>";
+            for c in *row {
+                content += &format!("<td>{}</td>", esc(c));
+            }
+            content += "</tr>";
+        }
+        content += "</tbody></table></div>";
+    } else if let Some((_, cat, text)) = DOCS.iter().find(|(n, _, _)| *n == name) {
+        summary = format!("{cat} · Demo document");
+        content = format!(
+            "<label>TEXT PREVIEW</label><div class='text-preview'>{}</div>",
+            esc(text)
+        );
+    } else if let Some(u) = state.uploads.iter().find(|u| u.name == name) {
+        summary = "Other · Locally stored text".into();
+        content = format!(
+            "<label>TEXT PREVIEW</label><div class='text-preview'>{}</div>",
+            esc(&u.content)
+        );
+        delete=format!("<form action='/data/delete' method='post'><input type='hidden' name='id' value='{}'><button class='button danger'>Delete source</button></form>",u.id);
+    } else {
+        return None;
+    }
+    let body=format!("<div class='panel form-panel'><div class='source-detail-head'><span class='file-icon sheet'>{}</span><div><h3>{}</h3><p>{}</p></div></div>{content}<div class='form-actions'><a class='button secondary' href='/data'>← All sources</a></div>{delete}</div>",icon("file"),esc(name),esc(&summary));
+    Some(layout(
+        "Data source details",
+        "Explore the information available in this demo source.",
+        "/data",
+        &body,
+    ))
+}
+pub fn agent(question: &str) -> String {
+    let content = if question.trim().is_empty() {
+        format!("<div class='chat-welcome'><div class='welcome-icon'>✦</div><h2>What can I help you find?</h2><p>Ask about your company, data, or workflows. I'll show you where the answer came from.</p><div class='suggestions'>{}</div></div>",["What was the total salary expense in November 2026?","Which products are low in stock?","What is our refund policy for damaged products?","Which COD deliveries are still pending?"].iter().map(|q|format!("<a href='/agent?q={}'>{} ↗</a>",url(q),esc(q))).collect::<String>())
+    } else {
+        let a = model::answer(question);
+        format!("<div class='message user'><div class='message-avatar'>SB</div><div class='message-content'><strong>You</strong><p>{}</p></div></div><div class='message assistant'><div class='message-avatar'>✦</div><div class='message-content'><strong>StackPower Agent</strong><p>{}</p><details><summary>View {} simulated tool calls</summary><div class='tool-list'>{}</div></details><div class='source-chips'>{}</div></div></div>",esc(question),esc(&a.text),a.tools.len(),a.tools.iter().map(|t|format!("<span>✓ {}</span>",esc(t))).collect::<String>(),a.sources.iter().map(|s|format!("<a href='/data/source?name={}'>▤ {}</a>",url(s),esc(s))).collect::<String>())
+    };
+    let body=format!("<div class='chat-layout'><section class='panel chat-panel'><div class='chat-heading'><span class='mini-icon purple'>✦</span><div><h2>StackPower Agent</h2><p><span class='online-dot'></span> Offline demo assistant · Rule-based answers</p></div>{}</div><div class='chat-body'>{content}</div><form class='chat-input' action='/agent'><input name='q' placeholder='Ask anything about your company...' required><button aria-label='Send message'>→</button></form><p class='chat-disclaimer'>Demo answers are rule-based, not generated by AI. Always verify important information.</p></section><aside class='chat-aside'><div class='panel info-panel'><span class='mini-icon purple'>{}</span><h3>Grounded in sample data</h3><p>The demo assistant uses example company records and shows its sources. It does not search uploaded documents or call an external AI service.</p></div></aside></div>",badge("DEMO","purple"),icon("shield"));
+    layout(
+        "Agent Chat",
+        "Ask questions across your company knowledge.",
+        "/agent",
+        &body,
+    )
+}
+pub fn forge(prompt: &str) -> String {
+    let draft = if prompt.trim().is_empty() {
+        "<div class='draft-empty'><div class='welcome-icon'>⌘</div><h3>Your workflow will appear here</h3><p>Describe what you want to do and we'll map out a starting point for you.</p></div>".into()
+    } else {
+        let q = prompt.to_lowercase();
+        let mut steps = vec![
+            "data.search_sources",
+            if q.contains("policy") || q.contains("politique") {
+                "data.read_document"
+            } else {
+                "data.read_excel"
+            },
+            "data.calculate",
+            "report.create_markdown",
+        ];
+        if q.contains("email") || q.contains("mail") || q.contains("envoy") {
+            steps.extend(["human.approve", "email.draft"])
+        }
+        let title: String = prompt.chars().take(55).collect();
+        let step_html=steps.iter().enumerate().map(|(i,step)|format!("<label class='step check-step'><input type='checkbox' name='step' value='{step}' checked><span>{}</span><div><strong>{step}</strong><small>{}</small></div></label>",i+1,if *step=="human.approve"{"Approval required"}else if *step=="email.draft"{"Draft only, never sent"}else{"Simulated during dry run"})).collect::<String>();
+        format!("<div class='panel-head'><div><h2>Workflow draft</h2><p>Review your workflow before saving.</p></div>{}</div><form action='/workflows/save' method='post'><input type='hidden' name='description' value='{}'><label>WORKFLOW NAME</label><input class='field' name='name' value='{}' required><label>TRIGGER</label><select class='field' name='trigger'><option>Manual</option><option>Schedule (not enabled)</option><option>Webhook (not enabled)</option></select><label>STEPS (UNCHECK TO REMOVE)</label><div class='steps'>{step_html}</div><button class='button primary full'>✓ Save workflow</button></form>",badge("Draft","amber"),esc(prompt),esc(&title))
+    };
+    let body=format!("<div class='forge-layout'><section class='panel forge-panel'><span class='mini-icon purple'>✦</span><h2>What would you like to automate?</h2><p>Describe a process in your own words. We'll create a safe, editable starting point.</p><form action='/forge'><label>DESCRIBE YOUR WORKFLOW</label><textarea name='q' required placeholder='Every month, calculate total salaries by department, create a French report, and ask Sara for approval before emailing it.'>{}</textarea><div class='forge-tip'>✦ Be specific about the data, the result, and any approval needed.</div><button class='button primary'>✦ Generate workflow draft</button></form><div class='notice'>{}<span><strong>You're always in control.</strong> Drafts are rule-based and never execute arbitrary code or send emails.</span></div></section><section class='panel draft-panel'>{draft}</section></div>",esc(prompt),icon("shield"));
+    layout(
+        "Workflow Forge",
+        "Turn an idea into a reusable workflow.",
+        "/forge",
+        &body,
+    )
+}
+pub fn workflow_list(state: &State, q: &str) -> String {
+    let rows=state.workflows.iter().filter(|w|w.name.to_lowercase().contains(&q.to_lowercase())).map(|w|format!("<div class='workflow-card'><span class='mini-icon purple'>{}</span><div class='workflow-info'><div><h3>{}</h3>{}</div><p>{}</p><small>◷ {} · Last dry run: {} · {} steps</small></div><a class='button secondary' href='/workflows/run?id={}'>▷ Dry run</a><form method='post' action='/workflows/duplicate'><input type='hidden' name='id' value='{}'><button class='icon-btn' title='Duplicate' aria-label='Duplicate'>⧉</button></form><form method='post' action='/workflows/archive'><input type='hidden' name='id' value='{}'><button class='icon-btn' title='Archive or restore' aria-label='Archive or restore'>▣</button></form></div>",icon("workflow"),esc(&w.name),badge(&w.status,if w.status=="Active"{"green"}else{"amber"}),esc(&w.description),esc(&w.trigger),esc(&w.last_run),w.steps.len(),w.id,w.id,w.id)).collect::<String>();
+    let body=format!("<form class='toolbar'><div class='search-box'><input name='q' placeholder='Search workflows...' value='{}'></div><button class='button secondary'>Search</button><a class='button primary' href='/forge'>＋ Create workflow</a></form><div class='workflow-list'>{}</div>",esc(q),if rows.is_empty(){"<div class='empty'>No workflows found.</div>"}else{&rows});
+    layout(
+        "Workflows",
+        "Manage and review your company workflows.",
+        "/workflows",
+        &body,
+    )
+}
+pub fn workflow_run(w: &Workflow) -> String {
+    let result = model::answer(&format!("{} {}", w.name, w.description));
+    let steps=w.steps.iter().enumerate().map(|(i,s)|format!("<div class='step'><span>{}</span><div><strong>{}</strong><small>Simulated only</small></div></div>",i+1,esc(s))).collect::<String>();
+    let body=format!("<div class='panel form-panel'><div class='notice'>{}<span>This is a simulated preview. No workflow tools were executed, records changed, or emails sent.</span></div><label>WORKFLOW</label><h2>{}</h2><label>PLANNED STEPS</label><div class='steps'>{steps}</div><label>EXAMPLE RESPONSE</label><div class='text-preview'>{}</div><div class='form-actions'><a class='button secondary' href='/workflows'>← Back to workflows</a><form action='/workflows/run' method='post'><input type='hidden' name='id' value='{}'><button class='button primary'>Record dry run</button></form></div></div>",icon("shield"),esc(&w.name),esc(&result.text),w.id);
+    layout(
+        "Workflow dry run",
+        "Review the simulated result before recording it.",
+        "/workflows",
+        &body,
+    )
+}
+pub fn integrations(state: &State) -> String {
+    let body=format!("<div class='integrations'><div class='notice'>{}<span><strong>Demo mode: emails are not sent.</strong> Gmail connection is simulated; no Google account is accessed.</span></div><section class='panel integration-card'><div class='gmail-logo'>{}</div><div><div class='integration-title'><h2>Gmail</h2>{}</div><p>Prepare email drafts from your workspace. Sending always requires approval.</p></div><form action='/integrations/toggle' method='post'><button class='button secondary'>{}</button></form></section><section class='panel email-compose'><h2>Prepare an email draft</h2><p>Draft locally for review. This demo does not send or create a Gmail draft.</p><form action='/integrations/draft' method='post'><label>TO</label><input class='field' name='to' type='email' required placeholder='sara@example.com'><label>SUBJECT</label><input class='field' name='subject' required maxlength='200' placeholder='Monthly report'><label>MESSAGE</label><textarea class='field' name='body' required maxlength='10000' placeholder='Write your message...'></textarea><button class='button primary'>Prepare draft</button></form></section></div>",icon("shield"),icon("integration"),badge(if state.connected{"Simulated connection"}else{"Not connected"},if state.connected{"green"}else{"gray"}),if state.connected{"Disconnect"}else{"Connect Gmail"});
+    layout(
+        "Integrations",
+        "Connect the tools your company uses.",
+        "/integrations",
+        &body,
+    )
+}
+pub fn draft_review(to: &str, subject: &str, body: &str) -> String {
+    let html=format!("<div class='panel form-panel'><div class='notice'>{}<span>Preview only. Nothing has been sent or saved to Gmail.</span></div><label>TO</label><p>{}</p><label>SUBJECT</label><p>{}</p><label>MESSAGE</label><div class='text-preview'>{}</div><div class='form-actions'><a class='button secondary' href='/integrations'>Back to integrations</a></div></div>",icon("shield"),esc(to),esc(subject),esc(body));
+    layout(
+        "Email draft preview",
+        "Review your local draft.",
+        "/integrations",
+        &html,
+    )
+}
+pub fn activity(state: &State) -> String {
+    let body=format!("<section class='panel activity-full'><div class='panel-head'><div><h2>Workspace activity</h2><p>Actions taken in this demo workspace.</p></div>{}</div>{}</section>",badge(&format!("{} events",state.events.len()),"gray"),timeline(state,usize::MAX));
+    layout(
+        "Activity Log",
+        "A timeline of activity in your workspace.",
+        "/activity",
+        &body,
+    )
+}
+pub fn settings() -> String {
+    let body = r#"<div class="settings-grid"><section class="panel settings-card"><h2>Workspace details</h2><p>Information about your demo company.</p><label>WORKSPACE NAME</label><input class="field" value="ESP4328" readonly><label>LOCATION</label><input class="field" value="Tunis, Tunisia" readonly><label>DEFAULT CURRENCY</label><input class="field" value="TND" readonly></section><section class="panel settings-card"><h2>Demo environment</h2><p>The Rust-rendered preview stores changes unencrypted on the server. The assistant and Gmail connection are simulated. Do not upload sensitive information.</p><div class="setting-row"><span><strong>Demo mode</strong><small>Safe simulated actions</small></span><span class="badge green">Enabled</span></div><div class="setting-row"><span><strong>AI provider</strong><small>Deterministic offline responses</small></span><span class="badge">Offline</span></div><div class="setting-row"><span><strong>Real email sending</strong><small>No messages are sent</small></span><span class="badge">Disabled</span></div><form action="/settings/reset" method="post"><button class="button danger" onclick="return confirm('Reset all local demo data?')">Reset demo data</button></form></section></div>"#;
+    layout(
+        "Settings",
+        "Manage your demo workspace preferences.",
+        "/settings",
+        body,
+    )
+}
+pub fn error_page(message: &str) -> String {
+    layout("Something went wrong","Please review the message below.","",&format!("<div class='panel form-panel'><p>{}</p><div class='form-actions'><a class='button secondary' href='/'>Back to dashboard</a></div></div>",esc(message)))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn escapes_user_input() {
+        let html = memory_form(Some(&Memory {
+            id: 4,
+            title: "<script>\"".into(),
+            kind: "note".into(),
+            content: "<img onerror=x>".into(),
+            tags: "x".into(),
+            importance: "low".into(),
+        }));
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("&lt;script&gt;&quot;"));
+    }
+}
