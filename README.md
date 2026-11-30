@@ -1,4 +1,4 @@
-# StackPower
+# StackPower agent
 
 **Your company memory, data center, and workflow forge.** StackPower is an early demo of a workspace for exploring company knowledge, asking questions with sources, and sketching safe workflows for the fictional Tunisian company ESP4328.
 
