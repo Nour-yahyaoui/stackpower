@@ -92,6 +92,12 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(request['messages'][-1]['content'], 'What is two plus two?')
         self.assertEqual(request['model'], 'fixture')
         self.assertEqual(len(ModelHandler.calls), 1)
+        # A second request is not forwarded immediately and is never retried by the server.
+        with self.assertRaises(urllib.error.HTTPError) as limited:
+            self.request('/agent', 'too soon')
+        self.assertEqual(limited.exception.code, 429)
+        self.assertEqual(len(ModelHandler.calls), 1)
+        time.sleep(2.1)
         ModelHandler.fail = True
         try:
             page = self.request('/agent', 'a second question')
