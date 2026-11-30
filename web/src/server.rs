@@ -1,6 +1,7 @@
 use crate::{
     database::Database,
     model::{self, Memory, State, Upload, Workflow},
+    model_api::ModelClient,
     mysql, views,
 };
 use std::{
@@ -154,7 +155,7 @@ fn fail(status: &'static str, message: &str) -> Response {
         location: None,
     }
 }
-fn get(path: &str, p: &Params, s: &State, db: &Database) -> Response {
+fn get(path: &str, p: &Params, s: &State, db: &Database, client: &ModelClient) -> Response {
     let q = param(p, "q");
     match path {
         "/" => html(views::dashboard(s)),
@@ -177,7 +178,7 @@ fn get(path: &str, p: &Params, s: &State, db: &Database) -> Response {
                 fail("503 Service Unavailable", "The demo database could not be read. Please check the server logs and database file.")
             }
         },
-        "/agent" => html(views::agent(q, db)),
+        "/agent" => html(views::agent(q, db, client, false)),
         "/forge" => html(views::forge(q)),
         "/workflows" => html(views::workflow_list(s, q)),
         "/workflows/run" => match s.workflows.iter().find(|w| w.id == number(p)) {
@@ -190,7 +191,7 @@ fn get(path: &str, p: &Params, s: &State, db: &Database) -> Response {
             mysql::access_configured(),
         )),
         "/activity" => html(views::activity(s)),
-        "/settings" => html(views::settings()),
+        "/settings" => html(views::settings(client)),
         "/style.css" => Response {
             status: "200 OK",
             content_type: "text/css; charset=utf-8",
@@ -418,6 +419,7 @@ fn handle(
     state: Arc<Mutex<State>>,
     path: Arc<PathBuf>,
     database: Arc<Database>,
+    client: Arc<ModelClient>,
     port: u16,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -516,9 +518,38 @@ fn handle(
         let response = html(views::mysql_result(mysql::probe()));
         return write_response(&mut stream, response);
     }
+    // Agent requests may take time over the network; never hold the workspace lock.
+    if route == "/agent" && method == "POST" {
+        if !content_type
+            .to_ascii_lowercase()
+            .starts_with("application/x-www-form-urlencoded")
+        {
+            return write_response(
+                &mut stream,
+                fail("400 Bad Request", "Expected a form submission."),
+            );
+        }
+        let form = parse_params(&String::from_utf8_lossy(
+            &data[header_end..header_end + content_len],
+        ));
+        let question = param(&form, "q");
+        if question.trim().is_empty() || question.len() > 4000 {
+            return write_response(
+                &mut stream,
+                fail(
+                    "400 Bad Request",
+                    "Enter a question of at most 4,000 bytes.",
+                ),
+            );
+        }
+        return write_response(
+            &mut stream,
+            html(views::agent(question, &database, &client, true)),
+        );
+    }
     let response = match state.lock() {
         Ok(mut s) => match method.as_str() {
-            "GET" => get(route, &parse_params(query), &s, &database),
+            "GET" => get(route, &parse_params(query), &s, &database, &client),
             "POST" => {
                 let body = &data[header_end..header_end + content_len];
                 let form = if content_type
@@ -614,6 +645,7 @@ pub fn run() -> std::io::Result<()> {
     {
         return Err(std::io::Error::other("MySQL mode requires WEB_BIND=127.0.0.1 and a local access token of at least 24 characters"));
     }
+    let client = Arc::new(ModelClient::from_env().map_err(std::io::Error::other)?);
     let listener = TcpListener::bind((bind_ip, port))?;
     let port = listener.local_addr()?.port();
     println!("StackPower Rust web demo listening on http://{bind}:{port}");
@@ -623,8 +655,9 @@ pub fn run() -> std::io::Result<()> {
                 let state = Arc::clone(&state);
                 let path = Arc::clone(&path);
                 let database = Arc::clone(&database);
+                let client = Arc::clone(&client);
                 thread::spawn(move || {
-                    if let Err(e) = handle(stream, state, path, database, port) {
+                    if let Err(e) = handle(stream, state, path, database, client, port) {
                         eprintln!("Request failed: {e}")
                     }
                 });
