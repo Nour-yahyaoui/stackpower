@@ -41,3 +41,15 @@
 @keyframes chat-appear { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes chat-breathe { 50% { opacity: .25; } }
 @media (prefers-reduced-motion: reduce) { .chat-pulse::after, .chat-message, .chat-arrival, .chat-tool-result { animation: none; } }
+
+/* Composers grow with their content; focus is shown on the whole field. */
+textarea { transition: border-color .18s ease, box-shadow .18s ease; }
+textarea:focus-visible { outline-offset: 2px; }
+.chat-composer { transition: border-color .18s ease, box-shadow .18s ease; }
+.chat-composer:focus-within { border-color: #67e8f9; box-shadow: 0 0 0 3px rgba(103,232,249,.16); }
+[data-theme="light"] .chat-composer:focus-within { border-color: #0891b2; box-shadow: 0 0 0 3px rgba(8,145,178,.18); }
+.chat-composer textarea { min-height: 64px; max-height: 216px; resize: vertical; line-height: 1.6; }
+.chat-composer.js-chat textarea { resize: none; }
+.chat-composer textarea:focus-visible { outline: none !important; box-shadow: none !important; }
+@media (prefers-reduced-motion: reduce) { textarea, .chat-composer { transition: none; } }
+@media (forced-colors: active) { .chat-composer:focus-within { outline: 2px solid Highlight; outline-offset: 2px; } }

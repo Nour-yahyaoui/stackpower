@@ -255,7 +255,16 @@ impl Database {
             return None;
         }
         let q = question.to_lowercase();
-        let result = if ["unpaid", "impay", "non pay"].iter().any(|w| q.contains(w)) {
+        let asks_sql = has_word(&q, "sql");
+        let products = ["product", "produit"].iter().any(|w| q.contains(w));
+        let result = if has_word(&q, "mysql") || has_word(&q, "mariadb") || has_word(&q, "xampp") {
+            Ok(DbAnswer { text: "The MySQL / MariaDB connection currently exposes allowlisted schema metadata only; Agent Chat cannot read its rows or know your table names. Open MySQL under More to inspect the configured schema.".into(), tables: vec![], query_description: "No database query was run" })
+        } else if asks_sql && products && ["all", "tous", "toutes"].iter().any(|w| has_word(&q, w))
+        {
+            Ok(DbAnswer { text: "For StackPower's built-in sample SQLite database, the products table can be read with:\n\nSELECT * FROM products;\n\nThis is an example, not an executed query. Your own database may use a different table name; StackPower has not inspected its data.".into(), tables: vec![], query_description: "SQL example only; no query was run" })
+        } else if asks_sql {
+            Ok(DbAnswer { text: "Agent Chat cannot generate or execute arbitrary SQL against your database. You can browse the sample SQLite tables and use its predefined read-only questions; the optional MySQL integration only inspects schema metadata.".into(), tables: vec![], query_description: "No database query was run" })
+        } else if ["unpaid", "impay", "non pay"].iter().any(|w| q.contains(w)) {
             self.read(UNPAID).map(|rows| DbAnswer {
                 text: if rows.is_empty() {
                     "Aucune commande impayée dans la base SQLite.".into()
@@ -297,6 +306,26 @@ impl Database {
                 },
                 tables: vec!["products"],
                 query_description: "Find products below their reorder level (read-only SQL)",
+            })
+        } else if products {
+            self.read(PRODUCTS).map(|rows| DbAnswer {
+                text: if rows.is_empty() {
+                    "No products in the sample SQLite database.".into()
+                } else {
+                    format!(
+                        "{} product(s) from the sample SQLite database (up to 100): {}.",
+                        rows.len(),
+                        rows.iter()
+                            .map(|r| format!(
+                                "{} — {}: stock {}, reorder level {}",
+                                r[0], r[1], r[3], r[4]
+                            ))
+                            .collect::<Vec<_>>()
+                            .join(" ; ")
+                    )
+                },
+                tables: vec!["products"],
+                query_description: "List products from the sample SQLite database (read-only SQL)",
             })
         } else if ["customer", "client"].iter().any(|w| q.contains(w)) {
             self.read(CUSTOMERS).map(|rows| DbAnswer {
@@ -345,6 +374,10 @@ impl Database {
         Some(result)
     }
 }
+fn has_word(text: &str, word: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .any(|part| part == word)
+}
 pub fn is_database_question(question: &str) -> bool {
     let q = question.to_lowercase();
     [
@@ -356,6 +389,9 @@ pub fn is_database_question(question: &str) -> bool {
     ]
     .iter()
     .any(|word| q.contains(word))
+        || has_word(&q, "db")
+        || ((has_word(&q, "sql") || has_word(&q, "mysql") || has_word(&q, "mariadb"))
+            && (q.contains("product") || q.contains("produit")))
 }
 fn tnd(millimes: &str) -> String {
     match millimes.parse::<i64>() {
@@ -437,6 +473,30 @@ mod tests {
             .contains("2 commande(s)"));
         fs::remove_file(&path).unwrap();
         assert!(db.answer("database unpaid orders").unwrap().is_err());
+    }
+    #[test]
+    fn db_abbreviation_and_product_sql_example_are_safe() {
+        let path = path("product_example");
+        let db = Database::initialize(path.clone()).unwrap();
+        let example = db
+            .answer("which sql code to run to get all products in the db")
+            .unwrap()
+            .unwrap();
+        assert!(example.text.contains("SELECT * FROM products;"));
+        assert!(example.text.contains("not an executed query"));
+        assert!(example.tables.is_empty());
+        let list = db.answer("show products in the db").unwrap().unwrap();
+        assert!(list.text.contains("Industrial filter"));
+        assert_eq!(list.tables, vec!["products"]);
+        let mysql = db
+            .answer("mysql database show all products")
+            .unwrap()
+            .unwrap();
+        assert!(mysql.text.contains("cannot read its rows"));
+        assert!(mysql.tables.is_empty());
+        assert!(!is_database_question("help debug my app"));
+        assert!(!is_database_question("what does adblock mean"));
+        fs::remove_file(path).unwrap();
     }
     #[test]
     fn refuses_unrecognized_existing_database() {

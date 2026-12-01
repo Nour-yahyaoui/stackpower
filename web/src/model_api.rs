@@ -59,6 +59,12 @@ impl ModelClient {
             Self::Ollama { .. } => "Ollama",
         }
     }
+    pub fn model_name(&self) -> Option<&str> {
+        match self {
+            Self::Offline => None,
+            Self::Groq { model, .. } | Self::Ollama { model, .. } => Some(model),
+        }
+    }
     pub fn is_offline(&self) -> bool {
         matches!(self, Self::Offline)
     }
@@ -110,11 +116,13 @@ impl ModelClient {
                 Some(4) => "Could not reach the model service or the request timed out.",
                 Some(5) => "The model service returned an invalid or empty response.",
                 Some(6) => "The model service rejected the request (HTTP 401). Check the API key in the environment of the running web server, then restart it.",
-                Some(7) => "The model service rejected the request (HTTP 403). Check the API key permissions and provider account access.",
+                Some(7) => "The model request was refused (HTTP 403). The exact cause is unknown: check provider account and model permissions, and whether the network allows access to the service. See Settings for steps. No automatic retry was made.",
                 Some(8) => "The model service rejected the request (HTTP 404). Check that the configured model and endpoint are available.",
                 Some(9) => "The model service rejected the request (HTTP 429). Rate limit or quota reached; wait and check your provider limits before trying again.",
                 Some(10) => "The model service rejected the request (HTTP 400). Check the configured model and provider settings.",
                 Some(11) => "The model service is temporarily unavailable (HTTP 5xx). Try again later.",
+                Some(12) => "Groq refused this model (HTTP 403): it is blocked by the organization model permissions. An organization administrator can review the model allowlist in Groq Console. See Settings for help.",
+                Some(13) => "Groq refused this model (HTTP 403): it is blocked by the project model permissions. A project administrator can review the model allowlist in Groq Console. See Settings for help.",
                 _ => "Model transport failed. Check the server configuration.",
             });
         }
@@ -129,6 +137,7 @@ impl ModelClient {
 
 // No redirects: never forward a Groq bearer token to another host. HTTP errors,
 // response bodies, URLs, prompts and keys are not logged or exposed to users.
+// Only two recognized Groq permission codes are converted to fixed guidance.
 const TRANSPORT: &str = r#"
 import json, os, sys, urllib.request, urllib.error, urllib.parse
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -164,7 +173,19 @@ try:
         sys.exit(5)
     sys.stdout.buffer.write(text.encode('utf-8'))
 except urllib.error.HTTPError as error:
-    # Report only a known status category, never provider response bodies or secrets.
+    # A tightly allowlisted provider code can add useful context, without exposing
+    # arbitrary provider messages, prompts, headers, URLs or secrets.
+    if provider == 'groq' and error.code == 403:
+        try:
+            raw = error.read(65537)
+            if len(raw) <= 65536:
+                code = json.loads(raw).get('error', {}).get('code')
+                if code == 'model_permission_blocked_org':
+                    sys.exit(12)
+                if code == 'model_permission_blocked_project':
+                    sys.exit(13)
+        except (ValueError, TypeError, AttributeError, OSError):
+            pass
     sys.exit({400: 10, 401: 6, 403: 7, 404: 8, 429: 9}.get(error.code, 11 if 500 <= error.code <= 599 else 3))
 except (urllib.error.URLError, TimeoutError, OSError):
     sys.exit(4)
@@ -294,6 +315,47 @@ mod tests {
             assert!(error.contains(expected), "{error}");
             assert!(!error.contains("secret"));
             server.join().unwrap();
+        }
+    }
+    #[test]
+    fn groq_permission_codes_are_allowlisted_and_do_not_leak_error_bodies() {
+        for (body, expected) in [
+            (
+                r#"{"error":{"code":"model_permission_blocked_org","message":"secret"}}"#,
+                12,
+            ),
+            (
+                r#"{"error":{"code":"model_permission_blocked_project","message":"secret"}}"#,
+                13,
+            ),
+            (r#"{"error":{"code":"secret","message":"secret"}}"#, 7),
+            ("not json secret", 7),
+        ] {
+            let patch = format!(
+                r#"
+import io, urllib.request, urllib.error
+class Opener:
+    def open(self, req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 403, 'Forbidden', {{}}, io.BytesIO({body:?}.encode()))
+urllib.request.build_opener = lambda *args: Opener()
+"#
+            );
+            let script = format!("{patch}\n{TRANSPORT}");
+            let mut process = Command::new("python3")
+                .args(["-c", &script])
+                .env("SP_PROVIDER", "groq")
+                .env("SP_MODEL", "test-groq")
+                .env("SP_KEY", "fake-key")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            process.stdin.take().unwrap().write_all(b"hello").unwrap();
+            let output = process.wait_with_output().unwrap();
+            assert_eq!(output.status.code(), Some(expected));
+            assert!(output.stdout.is_empty());
+            assert!(!String::from_utf8_lossy(&output.stderr).contains("secret"));
         }
     }
     #[test]
