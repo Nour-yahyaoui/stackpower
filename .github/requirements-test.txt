@@ -4,3 +4,6 @@ openpyxl==3.1.5
 Pillow==11.3.0
 PyMySQL[rsa]==1.2.4
 mysql-mimic==2.6.4
+
+# PostgreSQL adapter integration tests
+psycopg[binary]==3.3.9

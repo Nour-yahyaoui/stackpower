@@ -4,6 +4,7 @@ mod demo;
 mod model;
 mod model_api;
 mod mysql;
+mod postgres;
 mod server;
 mod views;
 mod worker;
