@@ -1,0 +1,2 @@
+# Optional PostgreSQL connector; not needed for the built-in SQLite sample.
+psycopg[binary]==3.3.9

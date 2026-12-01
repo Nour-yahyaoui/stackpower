@@ -76,7 +76,7 @@
       } finally { clearTimeout(timer); }
       const page = new DOMParser().parseFromString(await response.text(), 'text/html');
       if (!response.ok) {
-        const message = page.querySelector('#main-content p');
+        const message = page.querySelector('#error-message');
         throw new Error(message ? message.textContent : 'The server could not process this request.');
       }
       const result = page.getElementById('chat-thread');

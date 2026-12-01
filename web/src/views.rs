@@ -67,6 +67,8 @@ fn page_guide(current: &str) -> String {
         "/forge" => ("How to create a draft", "Describe the process and review the suggested steps before saving. Suggestions are rule-based, and saved runs are simulated.", "/workflows", "View saved workflows"),
         "/processing" => ("What is document processing?", "A separate worker reads and classifies files in the background. Results stay in the worker and are not searchable by chat yet.", "/data", "View Knowledge"),
         "/database" => ("What data is this?", "These are fictional records in a local sample SQLite database. Agent Chat can answer a few fixed read-only questions about them, not arbitrary SQL.", "/agent", "Ask about the sample data"),
+        "/databases" => ("Find a connector", "Local and cloud services often share the same database engine. Only the options marked available can connect; others are planned.", "/postgres", "Set up PostgreSQL"),
+        "/postgres" => ("Read-only PostgreSQL", "Connect with a dedicated limited account and explicitly approved tables. The model does not receive database rows.", "/databases", "All database options"),
         "/mysql" => ("What can MySQL do?", "The optional connection tests access and shows allowlisted table metadata. It does not read rows or connect your database to the agent.", "/integrations", "View integrations"),
         "/integrations" => ("Connect your tools", "Personal WhatsApp opens a link for you to send. Gmail and WhatsApp Business require local setup; API sends require separate approval.", "/settings#provider-help", "Model setup"),
         "/activity" => ("What is History?", "See recent workspace events. This is not a complete audit log or a live history of model and integration calls.", "/", "Back to overview"),
@@ -88,6 +90,7 @@ pub fn layout(title: &str, subtitle: &str, current: &str, body: &str) -> String 
         ("/processing", "Document processing", "file"),
         ("/memory", "Memory", "memory"),
         ("/database", "Database", "data"),
+        ("/databases", "Database connections", "data"),
         ("/mysql", "MySQL", "data"),
         ("/activity", "History", "activity"),
     ];
@@ -217,8 +220,8 @@ pub fn dashboard(state: &State, client: &ModelClient) -> String {
     } else {
         state.workflows.iter().take(3).map(|w|format!("<a href='/workflows/run?id={}' class='flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3 text-sm text-slate-200 hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300 light:border-slate-200 light:bg-slate-50 light:text-slate-800 light:hover:bg-slate-100'>{}<span class='min-w-0 flex-1 truncate'>{}</span><span class='text-xs text-slate-400 light:text-slate-600'>Preview</span></a>",w.id,icon("workflow"),esc(&w.name))).collect::<String>()
     };
-    let token = if communications::enabled() {
-        "<label for='home-token' class='sr-only'>Local token for Gmail</label><input id='home-token' type='password' name='access_token' autocomplete='off' placeholder='Local token for Gmail' class='mb-2 w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-slate-100 light:border-slate-200 light:bg-slate-100 light:text-slate-900'>"
+    let token = if communications::enabled() || crate::postgres::enabled() {
+        "<label for='home-token' class='sr-only'>Local integration access token</label><input id='home-token' type='password' name='access_token' autocomplete='off' placeholder='Local integration access token' class='mb-2 w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-slate-100 light:border-slate-200 light:bg-slate-100 light:text-slate-900'>"
     } else {
         ""
     };
@@ -585,7 +588,7 @@ pub fn agent(question: &str, db: &Database, client: &ModelClient, submitted: boo
     let observability = observability(
         "Agent",
         &format!(
-            r#"<section class='rounded-2xl border border-white/10 bg-white/[0.025] p-5 light:border-slate-200 light:bg-white'><div class='flex items-center justify-between'><h2 class='text-sm'>Observability</h2><span class='text-[10px] uppercase tracking-widest text-slate-400 light:text-slate-600'>Session</span></div><div class='mt-5 space-y-4 text-xs'><div class='flex justify-between gap-3'><span class='text-slate-400 light:text-slate-600'>Agent status</span><span class='text-slate-200 light:text-slate-800' data-chat-status>{state_label}</span></div><div class='flex justify-between gap-3'><span class='text-slate-400 light:text-slate-600'>Owner</span><span class='text-slate-200 light:text-slate-800'>Local user</span></div><div class='flex justify-between gap-3'><span class='text-slate-400 light:text-slate-600'>Tokens / cost / latency</span><span class='text-slate-300 light:text-slate-700'>Not tracked</span></div><div class='flex justify-between gap-3'><span class='text-slate-400 light:text-slate-600'>Live plan</span><span class='text-slate-300 light:text-slate-700'>Not available</span></div></div></section><section class='rounded-2xl border border-white/10 bg-white/[0.025] p-5 light:border-slate-200 light:bg-white'><div class='flex items-center gap-2 text-cyan-200 light:text-cyan-800'>{}<h2 class='text-sm'>Permissions &amp; sources</h2></div><p class='mt-3 text-xs text-slate-400 light:text-slate-600'>Database questions use fixed read-only SQLite queries. Example tool calls are simulated; sources appear with the answer when available.</p><p class='mt-3 text-xs text-slate-400 light:text-slate-600'>Ask “read my inbox” with your local token, or request “send email to … subject: … message: …” for review. Real sends require approval.</p><a class='mt-3 inline-block text-xs font-semibold text-cyan-200 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300 light:text-cyan-800' href='/database'>Explore database </a></section><section class='rounded-2xl border border-white/10 bg-white/[0.025] p-5 light:border-slate-200 light:bg-white'><h2 class='text-sm'>Need a plan?</h2><p class='mt-2 text-xs text-slate-400 light:text-slate-600'>Create an editable workflow draft, then inspect a simulated dry run.</p><a href='/forge' class='mt-4 inline-block text-xs font-medium text-cyan-200 hover:underline light:text-cyan-800'>Open workflow forge </a></section>"#,
+            r#"<section class='rounded-2xl border border-white/10 bg-white/[0.025] p-5 light:border-slate-200 light:bg-white'><div class='flex items-center justify-between'><h2 class='text-sm'>Observability</h2><span class='text-[10px] uppercase tracking-widest text-slate-400 light:text-slate-600'>Session</span></div><div class='mt-5 space-y-4 text-xs'><div class='flex justify-between gap-3'><span class='text-slate-400 light:text-slate-600'>Agent status</span><span class='text-slate-200 light:text-slate-800' data-chat-status>{state_label}</span></div><div class='flex justify-between gap-3'><span class='text-slate-400 light:text-slate-600'>Owner</span><span class='text-slate-200 light:text-slate-800'>Local user</span></div><div class='flex justify-between gap-3'><span class='text-slate-400 light:text-slate-600'>Tokens / cost / latency</span><span class='text-slate-300 light:text-slate-700'>Not tracked</span></div><div class='flex justify-between gap-3'><span class='text-slate-400 light:text-slate-600'>Live plan</span><span class='text-slate-300 light:text-slate-700'>Not available</span></div></div></section><section class='rounded-2xl border border-white/10 bg-white/[0.025] p-5 light:border-slate-200 light:bg-white'><div class='flex items-center gap-2 text-cyan-200 light:text-cyan-800'>{}<h2 class='text-sm'>Permissions &amp; sources</h2></div><p class='mt-3 text-xs text-slate-400 light:text-slate-600'>Sample database questions use fixed SQLite queries. For PostgreSQL use explicit read-only commands; sources appear with the answer when available.</p><p class='mt-3 text-xs text-slate-400 light:text-slate-600'>Ask “read my inbox” with your local token, or request “send email to … subject: … message: …” for review. Real sends require approval.</p><a class='mt-3 inline-block text-xs font-semibold text-cyan-200 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300 light:text-cyan-800' href='/databases'>Explore database connections </a></section><section class='rounded-2xl border border-white/10 bg-white/[0.025] p-5 light:border-slate-200 light:bg-white'><h2 class='text-sm'>Need a plan?</h2><p class='mt-2 text-xs text-slate-400 light:text-slate-600'>Create an editable workflow draft, then inspect a simulated dry run.</p><a href='/forge' class='mt-4 inline-block text-xs font-medium text-cyan-200 hover:underline light:text-cyan-800'>Open workflow forge </a></section>"#,
             icon("shield")
         ),
     );
@@ -597,8 +600,8 @@ pub fn agent(question: &str, db: &Database, client: &ModelClient, submitted: boo
         } else {
             "false"
         },
-        if communications::enabled() {
-            "<input class='border-l border-white/10 light:border-slate-200' type='password' name='access_token' aria-label='Local token for Gmail' placeholder='Local token for Gmail' autocomplete='off'>"
+        if communications::enabled() || crate::postgres::enabled() {
+            "<input class='border-l border-white/10 light:border-slate-200' type='password' name='access_token' aria-label='Local integration access token' placeholder='Local integration access token' autocomplete='off'>"
         } else {
             ""
         },
@@ -695,7 +698,7 @@ pub fn integrations(_state: &State, connected_notice: bool) -> String {
         ""
     };
     let body = format!(
-        r#"<div class='space-y-5'>{notice}<div class='mb-5 flex items-start gap-3 rounded-xl border border-cyan-200/15 bg-cyan-200/5 p-4 text-sm text-slate-300 light:border-cyan-200 light:bg-cyan-50 light:text-slate-700'><span><strong>Review before sending.</strong> Gmail and Business API sends require separate approval and must be enabled on the server. Workflows never send messages.</span></div>{gmail}<section class='rounded-2xl border border-white/10 bg-white/[0.025] p-5 sm:p-6 light:border-slate-200 light:bg-white'><div class='mb-5 flex flex-wrap items-center gap-3 [&_div]:flex-1 [&_h2]:text-base [&_p]:mt-1 [&_p]:text-xs [&_p]:text-slate-400 light:[&_p]:text-slate-600'><div><h2>WhatsApp</h2><p>Try your personal WhatsApp, or use the official Business API.</p></div><span class='inline-flex items-center rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-[10px] font-semibold text-slate-300 light:border-slate-200 light:bg-slate-100 light:text-slate-700'>Manual option</span></div><form method='post' action='/whatsapp/personal'><div class='grid gap-4 sm:grid-cols-2 lg:grid-cols-3'><div><label>PHONE NUMBER WITH COUNTRY CODE</label><input aria-label='PHONE NUMBER WITH COUNTRY CODE' class='mt-2 mb-4 block w-full rounded-lg border border-white/10 bg-[#080d14] px-3 py-3 text-sm text-slate-100 placeholder:text-slate-400 focus:border-cyan-200/50 focus:outline focus:outline-2 focus:outline-cyan-200/50 light:border-slate-200 light:bg-slate-50 light:text-slate-900 light:placeholder:text-slate-500' name='to' inputmode='numeric' placeholder='216...' required maxlength='15'></div><div><label>MESSAGE</label><textarea aria-label='MESSAGE' class='mt-2 mb-4 block w-full rounded-lg border border-white/10 bg-[#080d14] px-3 py-3 text-sm text-slate-100 placeholder:text-slate-400 focus:border-cyan-200/50 focus:outline focus:outline-2 focus:outline-cyan-200/50 light:border-slate-200 light:bg-slate-50 light:text-slate-900 light:placeholder:text-slate-500' name='body' required maxlength='4096' placeholder='Write your message...'></textarea></div></div><p class='my-4 text-xs leading-6 text-slate-400 light:text-slate-600'>We prepare a link; WhatsApp opens separately and you choose whether to send.</p><button class='inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300 bg-cyan-200 text-slate-950 hover:bg-cyan-100'>Preview WhatsApp link</button></form><div class='my-5 border-t border-white/10 light:border-slate-200'></div>{business}</section><section class='rounded-2xl border border-white/10 bg-white/[0.025] flex flex-wrap items-center gap-4 p-5 [&_div]:flex-1 [&_p]:mt-1 [&_p]:text-xs [&_p]:text-slate-400 light:border-slate-200 light:bg-white light:[&_p]:text-slate-600'><div><div class='flex flex-wrap items-center gap-2'><h2>MySQL / MariaDB</h2><span class='inline-flex items-center rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-[10px] font-semibold text-slate-300 light:border-slate-200 light:bg-slate-100 light:text-slate-700'>Optional</span></div><p>Test a local XAMPP connection and inspect allowlisted schema metadata.</p></div><a class='inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300 border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10 light:border-slate-200 light:bg-slate-100 light:text-slate-800 light:hover:bg-slate-200' href='/mysql'>Configure connection</a></section></div>"#
+        r#"<div class='space-y-5'>{notice}<section class='rounded-2xl border border-white/10 bg-white/[0.025] p-5 light:border-slate-200 light:bg-white'><h2>Database connections</h2><p class='mt-2 text-sm text-slate-400 light:text-slate-600'>Explore local and cloud database options, including read-only PostgreSQL.</p><a href='/databases' class='mt-3 inline-block text-xs font-semibold text-cyan-200 hover:underline light:text-cyan-800'>Explore databases</a></section><div class='mb-5 flex items-start gap-3 rounded-xl border border-cyan-200/15 bg-cyan-200/5 p-4 text-sm text-slate-300 light:border-cyan-200 light:bg-cyan-50 light:text-slate-700'><span><strong>Review before sending.</strong> Gmail and Business API sends require separate approval and must be enabled on the server. Workflows never send messages.</span></div>{gmail}<section class='rounded-2xl border border-white/10 bg-white/[0.025] p-5 sm:p-6 light:border-slate-200 light:bg-white'><div class='mb-5 flex flex-wrap items-center gap-3 [&_div]:flex-1 [&_h2]:text-base [&_p]:mt-1 [&_p]:text-xs [&_p]:text-slate-400 light:[&_p]:text-slate-600'><div><h2>WhatsApp</h2><p>Try your personal WhatsApp, or use the official Business API.</p></div><span class='inline-flex items-center rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-[10px] font-semibold text-slate-300 light:border-slate-200 light:bg-slate-100 light:text-slate-700'>Manual option</span></div><form method='post' action='/whatsapp/personal'><div class='grid gap-4 sm:grid-cols-2 lg:grid-cols-3'><div><label>PHONE NUMBER WITH COUNTRY CODE</label><input aria-label='PHONE NUMBER WITH COUNTRY CODE' class='mt-2 mb-4 block w-full rounded-lg border border-white/10 bg-[#080d14] px-3 py-3 text-sm text-slate-100 placeholder:text-slate-400 focus:border-cyan-200/50 focus:outline focus:outline-2 focus:outline-cyan-200/50 light:border-slate-200 light:bg-slate-50 light:text-slate-900 light:placeholder:text-slate-500' name='to' inputmode='numeric' placeholder='216...' required maxlength='15'></div><div><label>MESSAGE</label><textarea aria-label='MESSAGE' class='mt-2 mb-4 block w-full rounded-lg border border-white/10 bg-[#080d14] px-3 py-3 text-sm text-slate-100 placeholder:text-slate-400 focus:border-cyan-200/50 focus:outline focus:outline-2 focus:outline-cyan-200/50 light:border-slate-200 light:bg-slate-50 light:text-slate-900 light:placeholder:text-slate-500' name='body' required maxlength='4096' placeholder='Write your message...'></textarea></div></div><p class='my-4 text-xs leading-6 text-slate-400 light:text-slate-600'>We prepare a link; WhatsApp opens separately and you choose whether to send.</p><button class='inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300 bg-cyan-200 text-slate-950 hover:bg-cyan-100'>Preview WhatsApp link</button></form><div class='my-5 border-t border-white/10 light:border-slate-200'></div>{business}</section><section class='rounded-2xl border border-white/10 bg-white/[0.025] flex flex-wrap items-center gap-4 p-5 [&_div]:flex-1 [&_p]:mt-1 [&_p]:text-xs [&_p]:text-slate-400 light:border-slate-200 light:bg-white light:[&_p]:text-slate-600'><div><div class='flex flex-wrap items-center gap-2'><h2>MySQL / MariaDB</h2><span class='inline-flex items-center rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-[10px] font-semibold text-slate-300 light:border-slate-200 light:bg-slate-100 light:text-slate-700'>Optional</span></div><p>Test a local XAMPP connection and inspect allowlisted schema metadata.</p></div><a class='inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300 border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10 light:border-slate-200 light:bg-slate-100 light:text-slate-800 light:hover:bg-slate-200' href='/mysql'>Configure connection</a></section></div>"#
     );
     layout(
         "Integrations",
@@ -813,6 +816,84 @@ pub fn communication_result(text: &str) -> String {
     layout("Communications", "Action completed.", "/integrations", &format!("<section class='rounded-2xl border border-white/10 bg-white/[0.025] mx-auto max-w-3xl p-5 sm:p-7 light:border-slate-200 light:bg-white'><div class='mb-5 flex items-start gap-3 rounded-xl border border-cyan-200/15 bg-cyan-200/5 p-4 text-sm text-slate-300 light:border-cyan-200 light:bg-cyan-50 light:text-slate-700'><span>{}</span></div><a class='inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300 border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10 light:border-slate-200 light:bg-slate-100 light:text-slate-800 light:hover:bg-slate-200' href='/integrations'>Back to integrations</a></section>",esc(text)))
 }
 
+pub fn database_catalog() -> String {
+    let categories = [
+        ("PostgreSQL", "Local PostgreSQL and compatible hosted services, including Supabase, Neon, AWS RDS and Google Cloud SQL.", "Read approved tables · opt-in", Some("/postgres")),
+        ("MySQL / MariaDB", "Local XAMPP and compatible hosted services such as AWS RDS and Cloud SQL.", "Schema discovery only", Some("/mysql")),
+        ("SQLite", "Built-in sample SQLite database. Connecting an arbitrary local file is not supported yet.", "Sample database only", Some("/database")),
+        ("Microsoft SQL Server / Azure SQL", "SQL Server on-premises or hosted Azure SQL.", "Not implemented", None),
+        ("Oracle Database", "Oracle databases on-premises or hosted.", "Not implemented", None),
+        ("MongoDB / Atlas", "Document databases hosted locally or in Atlas.", "Not implemented", None),
+        ("Cloud Firestore", "Google Cloud document database.", "Not implemented", None),
+        ("Amazon DynamoDB", "AWS key-value and document database.", "Not implemented", None),
+        ("Redis", "Key-value data stores, locally or hosted.", "Not implemented", None),
+        ("Apache Cassandra", "Distributed wide-column databases and compatible services.", "Not implemented", None),
+        ("Snowflake", "Cloud data warehouse.", "Not implemented", None),
+        ("Google BigQuery", "Google Cloud analytical data warehouse.", "Not implemented", None),
+        ("Amazon Redshift", "AWS analytical data warehouse.", "Not implemented", None),
+        ("ClickHouse", "Analytical database, self-hosted or cloud.", "Not implemented", None),
+        ("DuckDB", "Embedded analytical database files.", "Not implemented", None),
+        ("Elasticsearch / OpenSearch", "Search and analytics engines, self-hosted or managed.", "Not implemented", None),
+    ];
+    let cards = categories.iter().map(|(name, desc, status, link)| {
+        let action = link.map(|href| format!("<a href='{href}' class='mt-4 inline-block text-xs font-semibold text-cyan-200 hover:underline light:text-cyan-800'>Open setup</a>")).unwrap_or_default();
+        format!("<article class='rounded-xl border border-white/10 bg-white/[0.025] p-4 light:border-slate-200 light:bg-white'><h2 class='text-sm'>{}</h2><p class='mt-2 text-sm text-slate-400 light:text-slate-600'>{}</p><p class='mt-3 text-xs font-medium text-cyan-200 light:text-cyan-800'>{}</p>{action}</article>",esc(name),esc(desc),esc(status))
+    }).collect::<String>();
+    let body=format!("<div class='mb-5 rounded-xl border border-cyan-200/15 bg-cyan-200/5 p-4 text-sm text-slate-300 light:border-cyan-200 light:bg-cyan-50 light:text-slate-700'>Choose a database family rather than its hosting provider. This is a non-exhaustive guide; options marked not implemented cannot connect yet. PostgreSQL reads are explicit and do not send rows to a model.</div><div class='grid gap-3 sm:grid-cols-2 xl:grid-cols-3'>{cards}</div>");
+    layout(
+        "Databases",
+        "Choose a local or cloud database integration.",
+        "/databases",
+        &body,
+    )
+}
+pub fn postgres_setup(enabled: bool) -> String {
+    let badge = if enabled {
+        "Enabled locally"
+    } else {
+        "Disabled"
+    };
+    let forms = if enabled {
+        r#"<div class='grid gap-4 lg:grid-cols-2'><form action='/postgres/test' method='post' class='rounded-xl border border-white/10 p-4 light:border-slate-200'><h2>Test connection</h2><p class='mt-2 text-sm text-slate-400 light:text-slate-600'>Checks connectivity and the read-only role without reading table rows.</p><label for='pg-test-token' class='mt-4 block'>Local PostgreSQL access token</label><input id='pg-test-token' name='access_token' type='password' autocomplete='off' required class='mt-2 block w-full rounded-lg border border-white/10 bg-[#080d14] px-3 py-3 text-sm text-slate-100 light:border-slate-200 light:bg-slate-50 light:text-slate-900'><button class='mt-4 rounded-lg bg-cyan-200 px-4 py-2.5 text-xs font-semibold text-slate-950'>Test connection</button></form><form action='/postgres/read' method='post' class='rounded-xl border border-white/10 p-4 light:border-slate-200'><h2>Read an approved table</h2><p class='mt-2 text-sm text-slate-400 light:text-slate-600'>Returns up to 20 rows and 20 columns. Data is not sent to the AI model.</p><label for='pg-table' class='mt-4 block'>Approved table (schema.table)</label><input id='pg-table' name='table' placeholder='public.products' required maxlength='127' class='mt-2 block w-full rounded-lg border border-white/10 bg-[#080d14] px-3 py-3 text-sm text-slate-100 light:border-slate-200 light:bg-slate-50 light:text-slate-900'><label for='pg-read-token' class='mt-4 block'>Local PostgreSQL access token</label><input id='pg-read-token' name='access_token' type='password' autocomplete='off' required class='mt-2 block w-full rounded-lg border border-white/10 bg-[#080d14] px-3 py-3 text-sm text-slate-100 light:border-slate-200 light:bg-slate-50 light:text-slate-900'><button class='mt-4 rounded-lg bg-cyan-200 px-4 py-2.5 text-xs font-semibold text-slate-950'>Read table</button></form></div>"#
+    } else {
+        "<p class='rounded-xl border border-white/10 p-4 text-sm text-slate-300 light:border-slate-200 light:text-slate-700'>PostgreSQL is disabled. Configure a dedicated read-only account and approved tables in the server environment, then restart locally. See the README for setup.</p>"
+    };
+    let body = format!(
+        r#"<section class='rounded-2xl border border-white/10 bg-white/[0.025] p-5 sm:p-6 light:border-slate-200 light:bg-white'><div class='flex flex-wrap items-center justify-between gap-3'><h2>PostgreSQL</h2><span class='rounded-full border border-white/10 px-3 py-1 text-xs text-slate-300 light:border-slate-200 light:text-slate-700'>{badge}</span></div><p class='mt-3 text-sm text-slate-400 light:text-slate-600'>Use a local PostgreSQL server or a compatible cloud endpoint. Only explicitly allowed base tables can be read; arbitrary SQL and changes are not supported.</p><p class='my-4 text-sm text-slate-300 light:text-slate-700'>Run StackPower on your own machine with a dedicated, least-privilege database account. Remote connections require verified TLS. The server is unauthenticated and is not safe for sensitive data or public exposure.</p>{forms}<div class='mt-6 border-t border-white/10 pt-4 light:border-slate-200'><h2>Use from Agent Chat</h2><p class='mt-2 text-sm text-slate-400 light:text-slate-600'>Enter the PostgreSQL access token in chat and send <code>postgres tables</code>, <code>postgres test</code>, or <code>postgres read public.products</code>. Replace the table with an approved name. These commands are handled locally, not by the AI model.</p><a href='/agent' class='mt-3 inline-block text-xs font-semibold text-cyan-200 hover:underline light:text-cyan-800'>Open Agent Chat</a></div></section>"#
+    );
+    layout(
+        "PostgreSQL",
+        "Connect a local or hosted PostgreSQL database.",
+        "/postgres",
+        &body,
+    )
+}
+pub fn postgres_tables(tables: &[String]) -> String {
+    let items = tables
+        .iter()
+        .map(|t| format!("<li><code>{}</code></li>", esc(t)))
+        .collect::<String>();
+    layout("Approved PostgreSQL tables", "Configured locally; permissions and existence are checked when you read.", "/postgres", &format!("<section class='rounded-2xl border border-white/10 p-5 light:border-slate-200'><h2>Approved tables</h2><ul class='mt-4 space-y-2 text-sm text-slate-300 light:text-slate-700'>{items}</ul><p class='mt-4 text-sm text-slate-400 light:text-slate-600'>Use postgres read followed by a table name. Rows are not sent to the AI model.</p></section>"))
+}
+pub fn postgres_result(result: &crate::postgres::ResultData) -> String {
+    if result.table.is_empty() {
+        return layout("PostgreSQL connection", "Connection test", "/postgres", "<section class='rounded-2xl border border-white/10 p-5 light:border-slate-200'><h2>Connection succeeded</h2><p class='mt-2 text-sm text-slate-300 light:text-slate-700'>A read-only transaction was verified. Table access is checked separately when you read.</p><a class='mt-4 inline-block text-xs font-semibold text-cyan-200 light:text-cyan-800' href='/postgres'>Back to PostgreSQL</a></section>");
+    }
+    let columns=result.columns.iter().map(|c|format!("<th scope='col' class='whitespace-nowrap border-b border-white/10 px-3 py-3 text-left text-xs light:border-slate-200'>{}</th>",esc(c))).collect::<String>();
+    let rows=result.rows.iter().map(|row|format!("<tr>{}</tr>",row.iter().map(|v|format!("<td class='max-w-xs break-words border-b border-white/5 px-3 py-3 align-top text-sm light:border-slate-200'>{}</td>",esc(v))).collect::<String>())).collect::<String>();
+    let note = if result.truncated {
+        "More than 20 rows exist; only the first 20 are shown."
+    } else {
+        "Up to 20 rows shown; row order is not guaranteed."
+    };
+    let body=format!("<section class='rounded-2xl border border-white/10 p-5 light:border-slate-200'><h2>{}</h2><p class='mt-2 text-sm text-slate-400 light:text-slate-600'>{note} Values are limited to 256 characters. Data is not sent to the AI model.</p><div class='mt-4 overflow-x-auto'><table class='w-full'><thead><tr>{columns}</tr></thead><tbody>{rows}</tbody></table></div><p class='mt-4 text-xs text-slate-400 light:text-slate-600'>{} row(s) returned.</p><a href='/postgres' class='mt-4 inline-block text-xs font-semibold text-cyan-200 hover:underline light:text-cyan-800'>Back to PostgreSQL</a></section>",esc(&result.table),result.rows.len());
+    layout(
+        "PostgreSQL result",
+        "Read-only table preview",
+        "/postgres",
+        &body,
+    )
+}
 pub fn mysql_setup(enabled: bool, token_configured: bool) -> String {
     let status = if enabled && token_configured {
         badge("Ready to test", "green")
@@ -884,7 +965,7 @@ pub fn settings(client: &ModelClient) -> String {
     )
 }
 pub fn error_page(message: &str) -> String {
-    layout("Something went wrong","Please review the message below.","",&format!("<div class='rounded-2xl border border-white/10 bg-white/[0.025] mx-auto max-w-3xl p-5 sm:p-7 light:border-slate-200 light:bg-white'><p>{}</p><div class='mt-5 flex flex-wrap items-center gap-3'><a class='inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300 border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10 light:border-slate-200 light:bg-slate-100 light:text-slate-800 light:hover:bg-slate-200' href='/'>Back to dashboard</a></div></div>",esc(message)))
+    layout("Something went wrong","Please review the message below.","",&format!("<div class='rounded-2xl border border-white/10 bg-white/[0.025] mx-auto max-w-3xl p-5 sm:p-7 light:border-slate-200 light:bg-white'><p id='error-message'>{}</p><div class='mt-5 flex flex-wrap items-center gap-3'><a class='inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300 border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10 light:border-slate-200 light:bg-slate-100 light:text-slate-800 light:hover:bg-slate-200' href='/'>Back to dashboard</a></div></div>",esc(message)))
 }
 #[cfg(test)]
 mod tests {

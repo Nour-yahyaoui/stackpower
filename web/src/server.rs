@@ -3,7 +3,7 @@ use crate::{
     database::Database,
     model::{self, Memory, State, Upload, Workflow},
     model_api::ModelClient,
-    mysql, views, worker,
+    mysql, postgres, views, worker,
 };
 use std::{
     collections::HashMap,
@@ -281,6 +281,8 @@ fn get(path: &str, p: &Params, s: &State, db: &Database, client: &ModelClient) -
         "/integrations" => html(views::integrations(s, param(p, "gmail") == "connected")),
         "/gmail/compose" => html(views::email_compose(None)),
         "/whatsapp/business" => html(views::business_compose()),
+        "/databases" => html(views::database_catalog()),
+        "/postgres" => html(views::postgres_setup(postgres::enabled())),
         "/mysql" => html(views::mysql_setup(
             mysql::enabled(),
             mysql::access_configured(),
@@ -562,7 +564,7 @@ fn handle(
         }
         data.extend_from_slice(&buffer[..n]);
     }
-    if (mysql::enabled() || communications::enabled())
+    if (mysql::enabled() || communications::enabled() || postgres::enabled())
         && !local_request_allowed(&request_host, origin.as_deref(), &method, port)
     {
         return write_response(
@@ -702,6 +704,43 @@ fn handle(
         let response = html(views::mysql_result(mysql::probe()));
         return write_response(&mut stream, response);
     }
+    // PostgreSQL network operations never hold the workspace lock.
+    if (route == "/postgres/test" || route == "/postgres/read") && method == "POST" {
+        if !postgres::enabled() {
+            return write_response(
+                &mut stream,
+                fail("403 Forbidden", "PostgreSQL is disabled."),
+            );
+        }
+        if !content_type
+            .to_ascii_lowercase()
+            .starts_with("application/x-www-form-urlencoded")
+        {
+            return write_response(
+                &mut stream,
+                fail("400 Bad Request", "Expected a form submission."),
+            );
+        }
+        let form = parse_params(&String::from_utf8_lossy(
+            &data[header_end..header_end + content_len],
+        ));
+        if !postgres::authorized(param(&form, "access_token")) {
+            return write_response(
+                &mut stream,
+                fail("403 Forbidden", "Invalid local PostgreSQL access token."),
+            );
+        }
+        let target = if route == "/postgres/read" {
+            Some(param(&form, "table").trim())
+        } else {
+            None
+        };
+        let response = match postgres::run(target) {
+            Ok(result) => html(views::postgres_result(&result)),
+            Err(error) => fail("400 Bad Request", error),
+        };
+        return write_response(&mut stream, response);
+    }
     // Worker requests use a separate process and never hold the workspace lock.
     if route == "/processing" && method == "GET" {
         return write_response(&mut stream, html(views::processing(worker::snapshot())));
@@ -803,6 +842,40 @@ fn handle(
                 ),
             );
         }
+        // PostgreSQL commands are handled locally; questions and rows never go to the model.
+        if let Some(action) = postgres::agent_action(question) {
+            if matches!(action, postgres::AgentAction::Help) {
+                return write_response(
+                    &mut stream,
+                    html(views::postgres_setup(postgres::enabled())),
+                );
+            }
+            if !postgres::enabled() || !postgres::authorized(param(&form, "access_token")) {
+                return write_response(
+                    &mut stream,
+                    fail(
+                        "403 Forbidden",
+                        "Enable PostgreSQL locally and enter its local access token in Agent Chat.",
+                    ),
+                );
+            }
+            let response = match action {
+                postgres::AgentAction::Tables => match postgres::allowed_tables() {
+                    Ok(tables) => html(views::postgres_tables(&tables)),
+                    Err(error) => fail("400 Bad Request", error),
+                },
+                postgres::AgentAction::Test => match postgres::run(None) {
+                    Ok(result) => html(views::postgres_result(&result)),
+                    Err(error) => fail("400 Bad Request", error),
+                },
+                postgres::AgentAction::Read(table) => match postgres::run(Some(table)) {
+                    Ok(result) => html(views::postgres_result(&result)),
+                    Err(error) => fail("400 Bad Request", error),
+                },
+                postgres::AgentAction::Help => unreachable!(),
+            };
+            return write_response(&mut stream, response);
+        }
         // Gmail requests are intercepted locally, never sent to the model.
         if communications::inbox_intent(question) {
             if !communications::authorized(param(&form, "access_token")) {
@@ -900,12 +973,12 @@ fn write_response(stream: &mut TcpStream, response: Response) -> std::io::Result
         .location
         .map(|x| format!("Location: {x}\r\n"))
         .unwrap_or_default();
-    let frame_ancestors = if mysql::enabled() || communications::enabled() {
+    let frame_ancestors = if mysql::enabled() || communications::enabled() || postgres::enabled() {
         "'none'"
     } else {
         "*"
     };
-    write!(stream,"HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors {}\r\n{}Connection: close\r\n\r\n{}",response.status,response.content_type,response.body.len(),frame_ancestors,location,response.body)?;
+    write!(stream,"HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nReferrer-Policy: same-origin\r\nContent-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors {}\r\n{}Connection: close\r\n\r\n{}",response.status,response.content_type,response.body.len(),frame_ancestors,location,response.body)?;
     stream.flush()
 }
 pub fn run() -> std::io::Result<()> {
@@ -933,6 +1006,12 @@ pub fn run() -> std::io::Result<()> {
             || !mysql::access_configured())
     {
         return Err(std::io::Error::other("MySQL mode requires WEB_BIND=127.0.0.1 and a local access token of at least 24 characters"));
+    }
+    if postgres::enabled()
+        && (bind_ip != std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+            || !postgres::access_configured())
+    {
+        return Err(std::io::Error::other("PostgreSQL mode requires WEB_BIND=127.0.0.1 and a local access token of 24–1024 characters"));
     }
     if communications::enabled()
         && (bind_ip != std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
