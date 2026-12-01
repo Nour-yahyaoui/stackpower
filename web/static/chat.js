@@ -3,8 +3,24 @@
   const form = document.querySelector('form[data-chat]');
   const thread = document.getElementById('chat-thread');
   if (!form || !thread || !window.fetch || !window.DOMParser) return;
+  form.classList.add('js-chat');
   const input = form.elements.q;
   const button = form.querySelector('button[type=submit], button:not([type])');
+  const hint = document.getElementById('chat-key-hint');
+  if (hint) hint.textContent = 'Enter to send · Shift+Enter for a new line';
+  function resize() {
+    input.style.height = 'auto';
+    input.style.height = Math.min(input.scrollHeight, 216) + 'px';
+    input.style.overflowY = input.scrollHeight > 216 ? 'auto' : 'hidden';
+  }
+  input.addEventListener('input', resize);
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !event.repeat) {
+      event.preventDefault();
+      if (!busy) form.requestSubmit();
+    }
+  });
+  resize();
   let busy = false;
   let lastSent = 0;
   const setStatus = text => document.querySelectorAll('[data-chat-status]').forEach(node => { node.textContent = text; });
@@ -46,6 +62,7 @@
     pending.querySelector('p').classList.add('chat-pulse');
     thread.append(pending);
     input.value = '';
+    resize();
     form.setAttribute('aria-busy', 'true');
     try {
       const wait = Math.max(0, 2200 - (Date.now() - lastSent));
@@ -63,9 +80,12 @@
         throw new Error(message ? message.textContent : 'The server could not process this request.');
       }
       const result = page.getElementById('chat-thread');
+      let responseFailed = false;
       if (result && result.lastElementChild) {
         const reply = document.importNode(result.lastElementChild, true);
         reply.classList.add('chat-arrival');
+        responseFailed = !!reply.querySelector("a[href='/settings#provider-help']");
+        if (responseFailed && !input.value) { input.value = question; resize(); }
         pending.replaceWith(reply);
       } else {
         // Gmail and email-compose requests return their existing review page instead of a chat answer.
@@ -77,17 +97,17 @@
         while (main.firstChild) section.append(main.firstChild);
         pending.replaceWith(section);
       }
-      setStatus('Response shown');
+      setStatus(responseFailed ? 'Request failed' : 'Response shown');
     } catch (error) {
       setStatus('Request not completed');
       pending.replaceWith(bubble('Message not completed', error.message || 'Could not reach the server. Check your connection and try again.', 'error'));
-      if (!input.value) input.value = question;
+      if (!input.value) { input.value = question; resize(); }
     } finally {
       form.removeAttribute('aria-busy');
       button.disabled = false;
       button.textContent = buttonText;
       busy = false;
-      input.focus();
+      if (document.activeElement === document.body) input.focus({preventScroll:true});
     }
   });
 })();

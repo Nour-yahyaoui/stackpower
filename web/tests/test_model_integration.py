@@ -19,12 +19,13 @@ BINARY = os.environ.get('STACKPOWER_WEB_BINARY')
 class ModelHandler(BaseHTTPRequestHandler):
     calls = []
     fail = False
+    error_status = 401
 
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.calls.append((self.path, payload))
         body = (b'private provider error' if self.fail else json.dumps({'message': {'content': 'Mock reply <script>alert(1)</script>'}}).encode())
-        self.send_response(401 if self.fail else 200)
+        self.send_response(self.error_status if self.fail else 200)
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -83,6 +84,10 @@ class RoutingTest(unittest.TestCase):
         page = self.request('/agent', 'database unpaid orders')
         self.assertIn('SQLite: customers', page)
         self.assertEqual(ModelHandler.calls, [])
+        page = self.request('/agent', 'which sql code to run to get all products in the db')
+        self.assertIn('SELECT * FROM products;', page)
+        self.assertIn('not an executed query', page)
+        self.assertEqual(ModelHandler.calls, [])
         page = self.request('/agent', 'What is two plus two?')
         self.assertIn('Mock reply &lt;script&gt;alert(1)&lt;/script&gt;', page)
         self.assertNotIn('<script>alert(1)</script>', page)
@@ -107,6 +112,16 @@ class RoutingTest(unittest.TestCase):
             self.assertNotIn('simulated tool calls', page)
         finally:
             ModelHandler.fail = False
+        time.sleep(2.1)
+        ModelHandler.fail, ModelHandler.error_status = True, 403
+        try:
+            page = self.request('/agent', 'Why was my request refused?')
+            self.assertIn('HTTP 403', page)
+            self.assertIn('exact cause is unknown', page)
+            self.assertIn('/settings#provider-help', page)
+            self.assertNotIn('private provider error', page)
+        finally:
+            ModelHandler.fail, ModelHandler.error_status = False, 401
 
 
 if __name__ == '__main__':
