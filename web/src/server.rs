@@ -1,6 +1,7 @@
 use crate::{
     communications::{self, Approvals, Pending},
     database::Database,
+    knowledge,
     model::{self, Memory, State, Upload, Workflow},
     model_api::ModelClient,
     mysql, postgres, views, worker,
@@ -272,6 +273,7 @@ fn get(path: &str, p: &Params, s: &State, db: &Database, client: &ModelClient) -
             }
         },
         "/agent" => html(views::agent(q, db, client, false)),
+        "/knowledge" => html(views::knowledge_form(s, client)),
         "/forge" => html(views::forge(q)),
         "/workflows" => html(views::workflow_list(s, q)),
         "/workflows/run" => match s.workflows.iter().find(|w| w.id == number(p)) {
@@ -564,7 +566,10 @@ fn handle(
         }
         data.extend_from_slice(&buffer[..n]);
     }
-    if (mysql::enabled() || communications::enabled() || postgres::enabled())
+    if (mysql::enabled()
+        || communications::enabled()
+        || postgres::enabled()
+        || knowledge::enabled())
         && !local_request_allowed(&request_host, origin.as_deref(), &method, port)
     {
         return write_response(
@@ -572,6 +577,22 @@ fn handle(
             fail(
                 "403 Forbidden",
                 "Local integration mode only permits requests from the local browser origin.",
+            ),
+        );
+    }
+    // Local knowledge mode rejects missing or cross-site Origin on every form POST.
+    if knowledge::enabled()
+        && method == "POST"
+        && origin
+            .as_deref()
+            .map(|v| v.eq_ignore_ascii_case(&format!("http://{request_host}")))
+            != Some(true)
+    {
+        return write_response(
+            &mut stream,
+            fail(
+                "403 Forbidden",
+                "A same-origin browser request is required in local knowledge mode.",
             ),
         );
     }
@@ -703,6 +724,117 @@ fn handle(
         }
         let response = html(views::mysql_result(mysql::probe()));
         return write_response(&mut stream, response);
+    }
+    // Explicit source selection and consent; never hold the workspace lock during model calls.
+    if (route == "/knowledge/search" || route == "/knowledge/answer") && method == "POST" {
+        if !knowledge::enabled() {
+            return write_response(
+                &mut stream,
+                fail("403 Forbidden", "Knowledge agent is disabled."),
+            );
+        }
+        if !content_type
+            .to_ascii_lowercase()
+            .starts_with("application/x-www-form-urlencoded")
+        {
+            return write_response(
+                &mut stream,
+                fail("400 Bad Request", "Expected a form submission."),
+            );
+        }
+        let form = parse_params(&String::from_utf8_lossy(
+            &data[header_end..header_end + content_len],
+        ));
+        let decoded_question = if route == "/knowledge/answer" {
+            match knowledge::decode_question(param(&form, "qhex")) {
+                Some(question) => question,
+                None => {
+                    return write_response(
+                        &mut stream,
+                        fail("400 Bad Request", "Invalid reviewed question."),
+                    )
+                }
+            }
+        } else {
+            param(&form, "q").to_owned()
+        };
+        let question = decoded_question.as_str();
+        let ids = match form.get("source").map(|v| {
+            v.iter()
+                .map(|s| s.parse::<u64>())
+                .collect::<Result<Vec<_>, _>>()
+        }) {
+            Some(Ok(ids)) => ids,
+            _ => {
+                return write_response(
+                    &mut stream,
+                    fail("400 Bad Request", "Select uploaded documents."),
+                )
+            }
+        };
+        let excerpts = match state.lock() {
+            Ok(state) => knowledge::search(question, &ids, &state.uploads),
+            Err(_) => {
+                return write_response(
+                    &mut stream,
+                    fail("500 Internal Server Error", "Workspace unavailable."),
+                )
+            }
+        };
+        let excerpts = match excerpts {
+            Ok(e) => e,
+            Err(error) => return write_response(&mut stream, fail("400 Bad Request", error)),
+        };
+        if route == "/knowledge/search" {
+            return write_response(
+                &mut stream,
+                html(views::knowledge_result(
+                    question, &ids, &excerpts, &client, None,
+                )),
+            );
+        }
+        if param(&form, "consent") != "yes" || excerpts.is_empty() {
+            return write_response(
+                &mut stream,
+                fail(
+                    "400 Bad Request",
+                    "Review excerpts and explicitly approve sending them to the model.",
+                ),
+            );
+        }
+        let prompt = knowledge::prompt(question, &excerpts);
+        if param(&form, "reviewed") != knowledge::fingerprint(&prompt) {
+            return write_response(
+                &mut stream,
+                fail(
+                    "409 Conflict",
+                    "Sources or question changed since review. Search and review again.",
+                ),
+            );
+        }
+        if client.is_offline() {
+            return write_response(
+                &mut stream,
+                fail("400 Bad Request", "No model is configured."),
+            );
+        }
+        let _permit = match model_gate.acquire() {
+            Some(permit) => permit,
+            None => return write_response(&mut stream, fail("429 Too Many Requests", "An AI request is already running or was sent less than two seconds ago. Please wait before trying again.")),
+        };
+        return write_response(
+            &mut stream,
+            match client.answer_grounded(&prompt) {
+                Ok(answer) => html(views::knowledge_result(
+                    question,
+                    &ids,
+                    &excerpts,
+                    &client,
+                    Some(&answer),
+                )),
+                Err(error) => fail("503 Service Unavailable", error),
+            },
+        );
     }
     // PostgreSQL network operations never hold the workspace lock.
     if (route == "/postgres/test" || route == "/postgres/read") && method == "POST" {
@@ -973,7 +1105,11 @@ fn write_response(stream: &mut TcpStream, response: Response) -> std::io::Result
         .location
         .map(|x| format!("Location: {x}\r\n"))
         .unwrap_or_default();
-    let frame_ancestors = if mysql::enabled() || communications::enabled() || postgres::enabled() {
+    let frame_ancestors = if mysql::enabled()
+        || communications::enabled()
+        || postgres::enabled()
+        || knowledge::enabled()
+    {
         "'none'"
     } else {
         "*"
@@ -1001,6 +1137,11 @@ pub fn run() -> std::io::Result<()> {
     let bind_ip = bind
         .parse::<std::net::IpAddr>()
         .map_err(|_| std::io::Error::other("WEB_BIND must be an IP address"))?;
+    if knowledge::enabled() && bind_ip != std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST) {
+        return Err(std::io::Error::other(
+            "Knowledge mode requires WEB_BIND=127.0.0.1",
+        ));
+    }
     if mysql::enabled()
         && (bind_ip != std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
             || !mysql::access_configured())

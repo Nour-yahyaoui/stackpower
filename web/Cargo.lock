@@ -9,7 +9,7 @@ source = "git+https://github.com/Nour-yahyaoui/actix-icons?rev=3d457f843f63102f3
 
 [[package]]
 name = "stackpower-web"
-version = "0.2.0"
+version = "0.3.0-alpha.1"
 dependencies = [
  "actix-icons",
 ]

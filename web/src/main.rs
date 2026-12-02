@@ -1,6 +1,7 @@
 mod communications;
 mod database;
 mod demo;
+mod knowledge;
 mod model;
 mod model_api;
 mod mysql;
